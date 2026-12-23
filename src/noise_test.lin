@@ -1,0 +1,599 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import std.testing
+
+fun F64BitsEq(a: F64, b: F64) -> Bool {
+	a == b && !(a == 0.0 && b == 0.0 && 1.0 / a != 1.0 / b)
+}
+
+fun MakeFilled(n: I64, val: F64) -> List[F64] {
+	var out = List[F64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(val)
+		i += 1
+	}
+	out
+}
+
+fun ChecksumField(data: Slice[F64]) -> F64 {
+	var sum = 0.0
+	var i: I64 = 0
+	for i < data.Len() {
+		sum += data[i] * ((i & 7) + 1) as F64
+		i += 1
+	}
+	sum
+}
+
+fun WorkerFillAndChecksum(workerId: I64) -> F64 {
+	let w: I64 = 64
+	let h: I64 = 64
+	var buf = MakeFilled(w * h, 0.0)
+	let opt = Noise2dOptions{
+		seed: 1337u64 + workerId as U64
+		freq: 0.03
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	var total = 0.0
+	var pass: I64 = 0
+	for pass < 4 {
+		let ox = (pass * 17) as F64
+		let oy = (pass * 29) as F64
+		FillPerlin2D(var buf, w, h, ox, oy, opt)
+		total += ChecksumField(buf.AsSlice())
+		FillSimplex2D(var buf, w, h, ox, oy, opt)
+		total += ChecksumField(buf.AsSlice())
+		FillWorley2D(var buf, w, h, ox, oy, opt, .F2MinusF1)
+		total += ChecksumField(buf.AsSlice())
+		FillFbm2D(var buf, w, h, ox, oy, opt)
+		total += ChecksumField(buf.AsSlice())
+		pass += 1
+	}
+	total
+}
+
+// Keep --race concurrency test first per C19.
+@Test
+fun TestConcurrentFillRace(t: ^testing.Test) {
+	var expected = List[F64].New()
+	var w: I64 = 0
+	for w < 4 {
+		expected.Push(WorkerFillAndChecksum(w))
+		w += 1
+	}
+
+	let t0 = spawn { WorkerFillAndChecksum(0) }
+	let t1 = spawn { WorkerFillAndChecksum(1) }
+	let t2 = spawn { WorkerFillAndChecksum(2) }
+	let t3 = spawn { WorkerFillAndChecksum(3) }
+
+	let r0 = t0.Join()
+	let r1 = t1.Join()
+	let r2 = t2.Join()
+	let r3 = t3.Join()
+
+	t.Assert(math.IsFinite(r0) && math.Abs(r0 - expected[0]) < 1e-12, "worker 0 checksum mismatch")
+	t.Assert(math.IsFinite(r1) && math.Abs(r1 - expected[1]) < 1e-12, "worker 1 checksum mismatch")
+	t.Assert(math.IsFinite(r2) && math.Abs(r2 - expected[2]) < 1e-12, "worker 2 checksum mismatch")
+	t.Assert(math.IsFinite(r3) && math.Abs(r3 - expected[3]) < 1e-12, "worker 3 checksum mismatch")
+}
+
+@Test
+fun TestOptionsDefaults(t: ^testing.Test) {
+	let opt = Noise2dOptions{}
+	t.Equal(opt.seed, 1337u64)
+	t.Assert(opt.freq == 0.01)
+	t.Equal(opt.octaves, 4)
+	t.Assert(opt.lacunarity == 2.0)
+	t.Assert(opt.gain == 0.5)
+}
+
+@Test
+fun TestDeterminismAllScalars(t: ^testing.Test) {
+	let opt = Noise2dOptions{
+		seed: 424242u64
+		freq: 0.05
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	let seed = 987654321012345u64
+	var i: I64 = -20
+	for i <= 20 {
+		let x = i as F64 * 0.37 + 0.13
+		let y = i as F64 * -0.29 + 1.71
+		let z = i as F64 * 0.19 - 2.33
+
+		t.Assert(F64BitsEq(Perlin2D(x, y, seed), Perlin2D(x, y, seed)))
+		t.Assert(F64BitsEq(Perlin3D(x, y, z, seed), Perlin3D(x, y, z, seed)))
+		t.Assert(F64BitsEq(Simplex2D(x, y, seed), Simplex2D(x, y, seed)))
+		t.Assert(F64BitsEq(Simplex3D(x, y, z, seed), Simplex3D(x, y, z, seed)))
+		t.Assert(F64BitsEq(Value2D(x, y, seed), Value2D(x, y, seed)))
+		t.Assert(F64BitsEq(Worley2D(x, y, seed, .F1), Worley2D(x, y, seed, .F1)))
+		t.Assert(F64BitsEq(Worley2D(x, y, seed, .F2), Worley2D(x, y, seed, .F2)))
+		t.Assert(F64BitsEq(Worley2D(x, y, seed, .F2MinusF1), Worley2D(x, y, seed, .F2MinusF1)))
+		t.Assert(F64BitsEq(Fbm2D(x, y, opt), Fbm2D(x, y, opt)))
+		t.Assert(F64BitsEq(Ridged2D(x, y, opt), Ridged2D(x, y, opt)))
+		t.Assert(F64BitsEq(Billow2D(x, y, opt), Billow2D(x, y, opt)))
+		t.Assert(F64BitsEq(Warp2D(x, y, 20.0, opt), Warp2D(x, y, 20.0, opt)))
+		i += 1
+	}
+}
+
+@Test
+fun TestDistinctSeedsDiffer(t: ^testing.Test) {
+	let seeds: Slice[U64] = [0u64, 1u64, 1337u64, 0xFFFFFFFFFFFFFFFFu64]
+	var sIdx: I64 = 0
+	for sIdx + 1 < seeds.Len() {
+		let sA = seeds[sIdx]
+		let sB = seeds[sIdx + 1]
+		let optA = Noise2dOptions{
+			seed: sA
+			freq: 0.13
+			octaves: 4
+			lacunarity: 2.0
+			gain: 0.5
+		}
+		let optB = Noise2dOptions{
+			seed: sB
+			freq: 0.13
+			octaves: 4
+			lacunarity: 2.0
+			gain: 0.5
+		}
+
+		var diffPerlin = 0.0
+		var diffPerlin3 = 0.0
+		var diffSimplex = 0.0
+		var diffSimplex3 = 0.0
+		var diffValue = 0.0
+		var diffWorley = 0.0
+		var diffFbm = 0.0
+
+		var iy: I64 = 0
+		for iy < 16 {
+			var ix: I64 = 0
+			for ix < 16 {
+				let x = ix as F64 * 0.73 + 0.21
+				let y = iy as F64 * 0.61 - 0.37
+				let z = (ix + iy) as F64 * 0.43 + 0.11
+				diffPerlin += math.Abs(Perlin2D(x, y, sA) - Perlin2D(x, y, sB))
+				diffPerlin3 += math.Abs(Perlin3D(x, y, z, sA) - Perlin3D(x, y, z, sB))
+				diffSimplex += math.Abs(Simplex2D(x, y, sA) - Simplex2D(x, y, sB))
+				diffSimplex3 += math.Abs(Simplex3D(x, y, z, sA) - Simplex3D(x, y, z, sB))
+				diffValue += math.Abs(Value2D(x, y, sA) - Value2D(x, y, sB))
+				diffWorley += math.Abs(Worley2D(x, y, sA, .F1) - Worley2D(x, y, sB, .F1))
+				diffFbm += math.Abs(Fbm2D(x * 10.0, y * 10.0, optA) - Fbm2D(x * 10.0, y * 10.0, optB))
+				ix += 1
+			}
+			iy += 1
+		}
+
+		t.Assert(diffPerlin / 256.0 > 0.15, "Perlin2D seeds too similar")
+		t.Assert(diffPerlin3 / 256.0 > 0.15, "Perlin3D seeds too similar")
+		t.Assert(diffSimplex / 256.0 > 0.15, "Simplex2D seeds too similar")
+		t.Assert(diffSimplex3 / 256.0 > 0.15, "Simplex3D seeds too similar")
+		t.Assert(diffValue / 256.0 > 0.25, "Value2D seeds too similar")
+		t.Assert(diffWorley / 256.0 > 0.10, "Worley2D seeds too similar")
+		t.Assert(diffFbm / 256.0 > 0.10, "Fbm2D seeds too similar")
+		sIdx += 1
+	}
+}
+
+@Test
+fun TestRangesAndDistribution(t: ^testing.Test) {
+	let seed = 1337u64
+	let opt = Noise2dOptions{
+		seed: seed
+		freq: 0.17
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+
+	var pMin = 2.0
+	var pMax = -2.0
+	var p3Min = 2.0
+	var p3Max = -2.0
+	var sMin = 2.0
+	var sMax = -2.0
+	var s3Min = 2.0
+	var s3Max = -2.0
+	var vMin = 2.0
+	var vMax = -2.0
+	var w1Min = 2.0
+	var w1Max = -2.0
+	var w2Min = 2.0
+	var w2Max = -2.0
+	var wmMin = 2.0
+	var wmMax = -2.0
+	var fMin = 2.0
+	var fMax = -2.0
+	var rMin = 2.0
+	var rMax = -2.0
+	var bMin = 2.0
+	var bMax = -2.0
+	var wpMin = 2.0
+	var wpMax = -2.0
+
+	var iy: I64 = -25
+	for iy < 25 {
+		var ix: I64 = -25
+		for ix < 25 {
+			let x = ix as F64 * 0.31 + 0.07
+			let y = iy as F64 * 0.27 - 0.13
+			let z = (ix - iy) as F64 * 0.23 + 0.19
+
+			let p = Perlin2D(x, y, seed)
+			let p3 = Perlin3D(x, y, z, seed)
+			let s = Simplex2D(x, y, seed)
+			let s3 = Simplex3D(x, y, z, seed)
+			let v = Value2D(x, y, seed)
+			let w1 = Worley2D(x, y, seed, .F1)
+			let w2 = Worley2D(x, y, seed, .F2)
+			let wm = Worley2D(x, y, seed, .F2MinusF1)
+			let f = Fbm2D(x * 10.0, y * 10.0, opt)
+			let r = Ridged2D(x * 10.0, y * 10.0, opt)
+			let b = Billow2D(x * 10.0, y * 10.0, opt)
+			let wp = Warp2D(x * 10.0, y * 10.0, 15.0, opt)
+
+			t.Assert(math.IsFinite(p) && p >= -1.0 && p <= 1.0)
+			t.Assert(math.IsFinite(p3) && p3 >= -1.0 && p3 <= 1.0)
+			t.Assert(math.IsFinite(s) && s >= -1.0 && s <= 1.0)
+			t.Assert(math.IsFinite(s3) && s3 >= -1.0 && s3 <= 1.0)
+			t.Assert(math.IsFinite(v) && v >= -1.0 && v <= 1.0)
+			t.Assert(math.IsFinite(w1) && w1 >= 0.0 && w1 <= 1.0)
+			t.Assert(math.IsFinite(w2) && w2 >= 0.0 && w2 <= 1.0)
+			t.Assert(math.IsFinite(wm) && wm >= 0.0 && wm <= 1.0)
+			t.Assert(w2 + 1e-12 >= w1, "Worley F2 must be >= F1")
+			if w2 < 0.999999 {
+				t.Assert(math.Abs(wm - (w2 - w1)) < 1e-9, "Worley F2MinusF1 mismatch")
+			}
+			t.Assert(math.IsFinite(f) && f >= -1.0 && f <= 1.0)
+			t.Assert(math.IsFinite(r) && r >= 0.0 && r <= 1.0)
+			t.Assert(math.IsFinite(b) && b >= -1.0 && b <= 1.0)
+			t.Assert(math.IsFinite(wp) && wp >= -1.0 && wp <= 1.0)
+
+			if p < pMin {
+				pMin = p
+			}
+			if p > pMax {
+				pMax = p
+			}
+			if p3 < p3Min {
+				p3Min = p3
+			}
+			if p3 > p3Max {
+				p3Max = p3
+			}
+			if s < sMin {
+				sMin = s
+			}
+			if s > sMax {
+				sMax = s
+			}
+			if s3 < s3Min {
+				s3Min = s3
+			}
+			if s3 > s3Max {
+				s3Max = s3
+			}
+			if v < vMin {
+				vMin = v
+			}
+			if v > vMax {
+				vMax = v
+			}
+			if w1 < w1Min {
+				w1Min = w1
+			}
+			if w1 > w1Max {
+				w1Max = w1
+			}
+			if w2 < w2Min {
+				w2Min = w2
+			}
+			if w2 > w2Max {
+				w2Max = w2
+			}
+			if wm < wmMin {
+				wmMin = wm
+			}
+			if wm > wmMax {
+				wmMax = wm
+			}
+			if f < fMin {
+				fMin = f
+			}
+			if f > fMax {
+				fMax = f
+			}
+			if r < rMin {
+				rMin = r
+			}
+			if r > rMax {
+				rMax = r
+			}
+			if b < bMin {
+				bMin = b
+			}
+			if b > bMax {
+				bMax = b
+			}
+			if wp < wpMin {
+				wpMin = wp
+			}
+			if wp > wpMax {
+				wpMax = wp
+			}
+			ix += 1
+		}
+		iy += 1
+	}
+
+	t.Assert(pMax - pMin > 1.0, "Perlin2D dynamic range too narrow")
+	t.Assert(p3Max - p3Min > 0.8, "Perlin3D dynamic range too narrow")
+	t.Assert(sMax - sMin > 1.0, "Simplex2D dynamic range too narrow")
+	t.Assert(s3Max - s3Min > 0.8, "Simplex3D dynamic range too narrow")
+	t.Assert(vMax - vMin > 1.2, "Value2D dynamic range too narrow")
+	t.Assert(w1Max - w1Min > 0.5, "Worley F1 range too narrow")
+	t.Assert(w2Max - w2Min > 0.3, "Worley F2 range too narrow")
+	t.Assert(wmMax - wmMin > 0.3, "Worley F2MinusF1 range too narrow")
+	t.Assert(fMax - fMin > 0.7, "Fbm2D range too narrow")
+	t.Assert(rMax - rMin > 0.4, "Ridged2D range too narrow")
+	t.Assert(bMax - bMin > 0.7, "Billow2D range too narrow")
+	t.Assert(wpMax - wpMin > 0.6, "Warp2D range too narrow")
+}
+
+@Test
+fun TestContinuityAndWarpBehavior(t: ^testing.Test) {
+	let seed = 2026u64
+	let eps = 0.0005
+	var i: I64 = -10
+	for i <= 10 {
+		let x = i as F64 * 0.5
+		let y = i as F64 * 0.25
+		let z = i as F64 * -0.5
+		t.Assert(math.Abs(Perlin2D(x + eps, y, seed) - Perlin2D(x, y, seed)) < 0.02)
+		t.Assert(math.Abs(Perlin3D(x + eps, y, z, seed) - Perlin3D(x, y, z, seed)) < 0.02)
+		t.Assert(math.Abs(Simplex2D(x + eps, y, seed) - Simplex2D(x, y, seed)) < 0.02)
+		t.Assert(math.Abs(Simplex3D(x + eps, y, z, seed) - Simplex3D(x, y, z, seed)) < 0.02)
+		t.Assert(math.Abs(Value2D(x + eps, y, seed) - Value2D(x, y, seed)) < 0.02)
+		i += 1
+	}
+
+	let opt = Noise2dOptions{
+		seed: seed
+		freq: 0.05
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	let base = Fbm2D(12.3, 45.6, opt)
+	let zeroWarp = Warp2D(12.3, 45.6, 0.0, opt)
+	let warped = Warp2D(12.3, 45.6, 25.0, opt)
+	t.Assert(F64BitsEq(base, zeroWarp), "Warp2D(strength=0) must match Fbm2D")
+	t.Assert(math.Abs(base - warped) > 1e-4, "Warp2D(strength=25) should displace sample")
+}
+
+@Test
+fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
+	let w: I64 = 16
+	let h: I64 = 12
+	let n = w * h
+	let x0 = -7.5
+	let y0 = 3.25
+	let opt = Noise2dOptions{
+		seed: 777u64
+		freq: 0.08
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+
+	var dst = MakeFilled(n, 0.0)
+	FillPerlin2D(var dst, w, h, x0, y0, opt)
+	var row: I64 = 0
+	for row < h {
+		var col: I64 = 0
+		for col < w {
+			let expected = Perlin2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed)
+			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			col += 1
+		}
+		row += 1
+	}
+
+	FillSimplex2D(var dst, w, h, x0, y0, opt)
+	row = 0
+	for row < h {
+		var col: I64 = 0
+		for col < w {
+			let expected = Simplex2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed)
+			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			col += 1
+		}
+		row += 1
+	}
+
+	FillWorley2D(var dst, w, h, x0, y0, opt, .F2MinusF1)
+	row = 0
+	for row < h {
+		var col: I64 = 0
+		for col < w {
+			let expected = Worley2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed, .F2MinusF1)
+			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			col += 1
+		}
+		row += 1
+	}
+
+	FillFbm2D(var dst, w, h, x0, y0, opt)
+	row = 0
+	for row < h {
+		var col: I64 = 0
+		for col < w {
+			let expected = Fbm2D(x0 + col as F64, y0 + row as F64, opt)
+			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			col += 1
+		}
+		row += 1
+	}
+
+	// Verify MutListView (SubMut) works through MutSeq[F64] without touching neighbors.
+	var padded = MakeFilled(n + 8, -99.0)
+	var view = padded.SubMut(4, 4 + n)
+	FillPerlin2D(var view, w, h, x0, y0, opt)
+	t.Assert(padded[3] == -99.0 && padded[4 + n] == -99.0)
+	t.Assert(F64BitsEq(padded[4], Perlin2D(x0 * opt.freq, y0 * opt.freq, opt.seed)))
+}
+
+@Test
+fun TestAdversarialInputs(t: ^testing.Test) {
+	let nan = 0.0 / 0.0
+	let pinf = 1.0 / 0.0
+	let ninf = -1.0 / 0.0
+	let badCoords: Slice[F64] = [nan, pinf, ninf, 1e30, -1e30, -0.0, 0.0]
+	let seed = 1337u64
+	let opt = Noise2dOptions{
+		seed: seed
+		freq: 0.05
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+
+	var i: I64 = 0
+	for i < badCoords.Len() {
+		let c = badCoords[i]
+		let p = Perlin2D(c, c, seed)
+		let p3 = Perlin3D(c, c, c, seed)
+		let s = Simplex2D(c, c, seed)
+		let s3 = Simplex3D(c, c, c, seed)
+		let v = Value2D(c, c, seed)
+		let w = Worley2D(c, c, seed, .F1)
+		let f = Fbm2D(c, c, opt)
+		let r = Ridged2D(c, c, opt)
+		let b = Billow2D(c, c, opt)
+		let wp = Warp2D(c, c, c, opt)
+
+		t.Assert(math.IsFinite(p) && p >= -1.0 && p <= 1.0)
+		t.Assert(math.IsFinite(p3) && p3 >= -1.0 && p3 <= 1.0)
+		t.Assert(math.IsFinite(s) && s >= -1.0 && s <= 1.0)
+		t.Assert(math.IsFinite(s3) && s3 >= -1.0 && s3 <= 1.0)
+		t.Assert(math.IsFinite(v) && v >= -1.0 && v <= 1.0)
+		t.Assert(math.IsFinite(w) && w >= 0.0 && w <= 1.0)
+		t.Assert(math.IsFinite(f) && f >= -1.0 && f <= 1.0)
+		t.Assert(math.IsFinite(r) && r >= 0.0 && r <= 1.0)
+		t.Assert(math.IsFinite(b) && b >= -1.0 && b <= 1.0)
+		t.Assert(math.IsFinite(wp) && wp >= -1.0 && wp <= 1.0)
+		i += 1
+	}
+
+	let optZero = Noise2dOptions{
+		seed: seed
+		freq: 0.05
+		octaves: 0
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	let optNeg = Noise2dOptions{
+		seed: seed
+		freq: 0.05
+		octaves: -10
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	let optHuge = Noise2dOptions{
+		seed: seed
+		freq: nan
+		octaves: 1000000
+		lacunarity: 1e9
+		gain: -5.0
+	}
+	t.Assert(Fbm2D(1.0, 2.0, optZero) == 0.0)
+	t.Assert(Ridged2D(1.0, 2.0, optNeg) == 0.0)
+	t.Assert(Billow2D(1.0, 2.0, optZero) == 0.0)
+	t.Assert(math.IsFinite(Fbm2D(1.0, 2.0, optHuge)))
+	t.Assert(math.IsFinite(Ridged2D(1.0, 2.0, optHuge)))
+	t.Assert(math.IsFinite(Billow2D(1.0, 2.0, optHuge)))
+
+	// Fill bounds & overflow safety: must leave sentinel intact.
+	var small = MakeFilled(10, 42.0)
+	FillPerlin2D(var small, 0, 10, 0.0, 0.0, opt)
+	FillSimplex2D(var small, -4, 4, 0.0, 0.0, opt)
+	FillWorley2D(var small, 4, 4, 0.0, 0.0, opt, .F1)
+	FillFbm2D(var small, 1 << 40, 1 << 40, 0.0, 0.0, opt)
+	i = 0
+	for i < small.Len() {
+		t.Assert(small[i] == 42.0, "out-of-bounds Fill mutated buffer")
+		i += 1
+	}
+
+	FillFbm2D(var small, 5, 2, 0.0, 0.0, optZero)
+	i = 0
+	for i < small.Len() {
+		t.Assert(small[i] == 0.0, "FillFbm2D with octaves=0 must zero buffer")
+		i += 1
+	}
+}
+
+@Test
+fun TestStressFill256x256(t: ^testing.Test) {
+	let w: I64 = 256
+	let h: I64 = 256
+	let n = w * h
+	var dst = MakeFilled(n, 0.0)
+	let opt = Noise2dOptions{
+		seed: 1337u64
+		freq: 0.02
+		octaves: 4
+		lacunarity: 2.0
+		gain: 0.5
+	}
+
+	FillPerlin2D(var dst, w, h, 0.0, 0.0, opt)
+	let pSum1 = ChecksumField(dst.AsSlice())
+	var i: I64 = 0
+	for i < n {
+		let v = dst[i]
+		t.Assert(math.IsFinite(v) && v >= -1.0 && v <= 1.0)
+		i += 1
+	}
+	FillPerlin2D(var dst, w, h, 0.0, 0.0, opt)
+	t.Assert(F64BitsEq(pSum1, ChecksumField(dst.AsSlice())))
+
+	FillSimplex2D(var dst, w, h, 0.0, 0.0, opt)
+	let sSum1 = ChecksumField(dst.AsSlice())
+	i = 0
+	for i < n {
+		let v = dst[i]
+		t.Assert(math.IsFinite(v) && v >= -1.0 && v <= 1.0)
+		i += 1
+	}
+	FillSimplex2D(var dst, w, h, 0.0, 0.0, opt)
+	t.Assert(F64BitsEq(sSum1, ChecksumField(dst.AsSlice())))
+
+	FillWorley2D(var dst, w, h, 0.0, 0.0, opt, .F1)
+	i = 0
+	for i < n {
+		let v = dst[i]
+		t.Assert(math.IsFinite(v) && v >= 0.0 && v <= 1.0)
+		i += 1
+	}
+
+	FillFbm2D(var dst, w, h, 0.0, 0.0, opt)
+	let fSum1 = ChecksumField(dst.AsSlice())
+	i = 0
+	for i < n {
+		let v = dst[i]
+		t.Assert(math.IsFinite(v) && v >= -1.0 && v <= 1.0)
+		i += 1
+	}
+	FillFbm2D(var dst, w, h, 0.0, 0.0, opt)
+	t.Assert(F64BitsEq(fSum1, ChecksumField(dst.AsSlice())))
+}

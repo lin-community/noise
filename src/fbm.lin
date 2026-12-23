@@ -1,0 +1,153 @@
+//! Deterministic `@NoGC` fractal Brownian motion (FBM), Ridged, Billow, and Domain Warp noise.
+
+import core.math
+
+const OCTAVE_SEED_STEP: U64 = 0x9E3779B97F4A7C15u64
+const WARP_Y_SEED_XOR: U64 = 0xA5A5A5A55A5A5A5Au64
+
+/// Evaluates normalized 2D fractal Brownian motion (Perlin basis) in `[-1.0, 1.0]`.
+@NoGC
+pub fun Fbm2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
+	let octaves = ClampOctaves(opt.octaves)
+	if octaves == 0 { return 0.0 }
+	let freq = SanitizeFreq(opt.freq)
+	let lac = SanitizeLacunarity(opt.lacunarity)
+	let gain = SanitizeGain(opt.gain)
+
+	var fx = SanitizeCoord(x) * freq
+	var fy = SanitizeCoord(y) * freq
+	var amp = 1.0
+	var maxAmp = 0.0
+	var sum = 0.0
+	var seed = opt.seed
+
+	var i: I64 = 0
+	for i < octaves {
+		sum += Perlin2D(fx, fy, seed) * amp
+		maxAmp += amp
+		fx *= lac
+		fy *= lac
+		amp *= gain
+		seed += OCTAVE_SEED_STEP
+		i += 1
+	}
+
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	ClampSym(sum / maxAmp)
+}
+
+/// Evaluates normalized 2D ridged multifractal noise (Perlin basis) in `[0.0, 1.0]`.
+@NoGC
+pub fun Ridged2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
+	let octaves = ClampOctaves(opt.octaves)
+	if octaves == 0 { return 0.0 }
+	let freq = SanitizeFreq(opt.freq)
+	let lac = SanitizeLacunarity(opt.lacunarity)
+	let gain = SanitizeGain(opt.gain)
+
+	var fx = SanitizeCoord(x) * freq
+	var fy = SanitizeCoord(y) * freq
+	var amp = 1.0
+	var maxAmp = 0.0
+	var sum = 0.0
+	var seed = opt.seed
+
+	var i: I64 = 0
+	for i < octaves {
+		let r = 1.0 - math.Abs(Perlin2D(fx, fy, seed))
+		sum += r * r * amp
+		maxAmp += amp
+		fx *= lac
+		fy *= lac
+		amp *= gain
+		seed += OCTAVE_SEED_STEP
+		i += 1
+	}
+
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	ClampUnit(sum / maxAmp)
+}
+
+/// Evaluates normalized 2D billow noise (Perlin basis) in `[-1.0, 1.0]`.
+@NoGC
+pub fun Billow2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
+	let octaves = ClampOctaves(opt.octaves)
+	if octaves == 0 { return 0.0 }
+	let freq = SanitizeFreq(opt.freq)
+	let lac = SanitizeLacunarity(opt.lacunarity)
+	let gain = SanitizeGain(opt.gain)
+
+	var fx = SanitizeCoord(x) * freq
+	var fy = SanitizeCoord(y) * freq
+	var amp = 1.0
+	var maxAmp = 0.0
+	var sum = 0.0
+	var seed = opt.seed
+
+	var i: I64 = 0
+	for i < octaves {
+		let b = 2.0 * math.Abs(Perlin2D(fx, fy, seed)) - 1.0
+		sum += b * amp
+		maxAmp += amp
+		fx *= lac
+		fy *= lac
+		amp *= gain
+		seed += OCTAVE_SEED_STEP
+		i += 1
+	}
+
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	ClampSym(sum / maxAmp)
+}
+
+/// Evaluates domain-warped 2D FBM noise in `[-1.0, 1.0]`.
+/// `strength` displaces the sample coordinates in world units before the final FBM evaluation.
+@NoGC
+pub fun Warp2D(x: F64, y: F64, strength: F64, opt: Noise2dOptions) -> F64 {
+	if !math.IsFinite(strength) { return 0.0 }
+	let optY = Noise2dOptions{
+		seed: opt.seed ^ WARP_Y_SEED_XOR
+		freq: opt.freq
+		octaves: opt.octaves
+		lacunarity: opt.lacunarity
+		gain: opt.gain
+	}
+	let qx = Fbm2D(x, y, opt)
+	let qy = Fbm2D(x, y, optY)
+	Fbm2D(x + qx * strength, y + qy * strength, opt)
+}
+
+/// Fills a row-major `w * h` destination sequence with 2D FBM noise sampled at
+/// `(x0 + col, y0 + row)` using `opt`. Safe no-op if `w <= 0`, `h <= 0`,
+/// or `dst.Len() < w * h` (overflow-checked).
+pub fun FillFbm2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
+	if !HasFillCap(dst.Len(), w, h) { return }
+	let octaves = ClampOctaves(opt.octaves)
+	if octaves == 0 {
+		var idx: I64 = 0
+		let total = w * h
+		for idx < total {
+			dst.Set(idx, 0.0)
+			idx += 1
+		}
+		return
+	}
+	let cleanOpt = Noise2dOptions{
+		seed: opt.seed
+		freq: SanitizeFreq(opt.freq)
+		octaves: octaves
+		lacunarity: SanitizeLacunarity(opt.lacunarity)
+		gain: SanitizeGain(opt.gain)
+	}
+	var row: I64 = 0
+	for row < h {
+		let py = y0 + row as F64
+		let rowOff = row * w
+		var col: I64 = 0
+		for col < w {
+			dst.Set(rowOff + col, Fbm2D(x0 + col as F64, py, cleanOpt))
+			col += 1
+		}
+		row += 1
+	}
+}

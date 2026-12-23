@@ -1,0 +1,208 @@
+//! Shared configuration types, `.rodata` gradient tables, and `@NoGC` hashing/math helpers.
+
+@file:NoGC
+
+import core.math
+
+/// Configuration options for 2D fractal noise and batch field fills.
+pub struct Noise2dOptions {
+	pub seed: U64 = 1337u64
+	pub freq: F64 = 0.01
+	pub octaves: I64 = 4
+	pub lacunarity: F64 = 2.0
+	pub gain: F64 = 0.5
+}
+
+/// Distance feature mode for 2D Worley (cellular) noise.
+pub enum WorleyMode {
+	F1
+	F2
+	F2MinusF1
+}
+
+// `.rodata` unit-length 2D gradient table (8 evenly spaced directions).
+// Uses `const Slice` per C3 to avoid top-level `const Array` value copies in Lin 0.20.x.
+pub const GRAD2_X: Slice[F64] = [1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0, -0.70710678118654752440, 0.0, 0.70710678118654752440]
+
+pub const GRAD2_Y: Slice[F64] = [0.0, 0.70710678118654752440, 1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0, -0.70710678118654752440]
+
+// `.rodata` 3D cube-edge gradient table (16 entries: 12 unique edges + 4 balanced repeats for `& 15`).
+pub const GRAD3_X: Slice[F64] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]
+
+pub const GRAD3_Y: Slice[F64] = [1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+
+pub const GRAD3_Z: Slice[F64] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 1.0, -1.0]
+
+const COORD_LIMIT: F64 = 1000000000000000.0
+const INV_2_52: F64 = 1.0 / 4503599627370496.0
+const INV_2_24: F64 = 1.0 / 16777216.0
+
+const GOLDEN_64: U64 = 0x9E3779B97F4A7C15u64
+const MIX_A: U64 = 0xBF58476D1CE4E5B9u64
+const MIX_B: U64 = 0x94D049BB133111EBu64
+const PRIME_Y: U64 = 0xD6E8FEB86659FD93u64
+const PRIME_Z: U64 = 0xA0761D6478BD642Fu64
+
+/// Fast SplitMix64 finalizer for high-avalanche deterministic hashing.
+@Inline
+fun Mix64(x: U64) -> U64 {
+	var h = x
+	h = (h ^ h >> 30u64) * MIX_A
+	h = (h ^ h >> 27u64) * MIX_B
+	h ^ h >> 31u64
+}
+
+/// Deterministic 2D integer lattice hash with full 64-bit seed entropy.
+@Inline
+fun Hash2(ix: I64, iy: I64, seed: U64) -> U64 {
+	Mix64(seed ^ ix as U64 * GOLDEN_64 ^ iy as U64 * PRIME_Y)
+}
+
+/// Deterministic 3D integer lattice hash with full 64-bit seed entropy.
+@Inline
+fun Hash3(ix: I64, iy: I64, iz: I64, seed: U64) -> U64 {
+	Mix64(seed ^ ix as U64 * GOLDEN_64 ^ iy as U64 * PRIME_Y ^ iz as U64 * PRIME_Z)
+}
+
+/// Converts a hash into a uniform `F64` in `[-1.0, 1.0)`.
+@Inline
+fun HashToNegOneOne(h: U64) -> F64 {
+	(h >> 11u64) as F64 * INV_2_52 - 1.0
+}
+
+/// Extracts the lower 24-bit uniform offset in `[0.0, 1.0)`.
+@Inline
+fun HashOffsetX(h: U64) -> F64 {
+	(h & 0xFFFFFFu64) as F64 * INV_2_24
+}
+
+/// Extracts the next 24-bit uniform offset in `[0.0, 1.0)`.
+@Inline
+fun HashOffsetY(h: U64) -> F64 {
+	(h >> 24u64 & 0xFFFFFFu64) as F64 * INV_2_24
+}
+
+/// Sanitizes non-finite or out-of-range coordinates to `0.0` to prevent `NaN`/`Inf` propagation and WASM traps.
+/// Uses IEEE-754 ordered comparisons so `NaN`, `+Inf`, and `-Inf` all evaluate false without bitcasting.
+@Inline
+fun SanitizeCoord(x: F64) -> F64 {
+	if x > -COORD_LIMIT && x < COORD_LIMIT {
+		x
+	} else {
+		0.0
+	}
+}
+
+/// Clamps a known-finite value to `[-1.0, 1.0]`.
+@Inline
+fun ClampSym(x: F64) -> F64 {
+	if x < -1.0 {
+		-1.0
+	} else if x > 1.0 {
+		1.0
+	} else {
+		x
+	}
+}
+
+/// Clamps a known-finite value to `[0.0, 1.0]`.
+@Inline
+fun ClampUnit(x: F64) -> F64 {
+	if x < 0.0 {
+		0.0
+	} else if x > 1.0 {
+		1.0
+	} else {
+		x
+	}
+}
+
+/// Fast trap-free floor to `I64` for pre-sanitized finite coordinates.
+@Inline
+fun FastFloor(x: F64) -> I64 {
+	let i = x as I64
+	if x < i as F64 {
+		i - 1
+	} else {
+		i
+	}
+}
+
+/// Fast trap-free round-to-nearest `I64` for pre-sanitized finite coordinates.
+@Inline
+fun FastRound(x: F64) -> I64 {
+	FastFloor(x + 0.5)
+}
+
+/// Ken Perlin's quintic smoothstep fade curve: `6t^5 - 15t^4 + 10t^3`.
+@Inline
+fun Fade(t: F64) -> F64 {
+	t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Linear interpolation.
+@Inline
+fun LerpF64(a: F64, b: F64, t: F64) -> F64 {
+	a + (b - a) * t
+}
+
+/// Dot product with a 2D unit gradient selected from `GRAD2_X`/`GRAD2_Y`.
+@Inline
+fun Grad2Dot(h: U64, dx: F64, dy: F64) -> F64 {
+	let idx = (h & 7u64) as I64
+	GRAD2_X[idx] * dx + GRAD2_Y[idx] * dy
+}
+
+/// Dot product with a 3D cube-edge gradient selected from `GRAD3_X`/`GRAD3_Y`/`GRAD3_Z`.
+@Inline
+fun Grad3Dot(h: U64, dx: F64, dy: F64, dz: F64) -> F64 {
+	let idx = (h & 15u64) as I64
+	GRAD3_X[idx] * dx + GRAD3_Y[idx] * dy + GRAD3_Z[idx] * dz
+}
+
+/// Safe overflow-checked 2D destination capacity guard (`dstLen >= w * h`).
+@Inline
+fun HasFillCap(dstLen: I64, w: I64, h: I64) -> Bool {
+	if w <= 0 || h <= 0 || dstLen <= 0 { return false }
+	w <= dstLen / h
+}
+
+/// Clamps octave count to `[0, 32]` so adversarial inputs cannot stall or overflow.
+@Inline
+fun ClampOctaves(octaves: I64) -> I64 {
+	if octaves < 1 {
+		0
+	} else if octaves > 32 {
+		32
+	} else {
+		octaves
+	}
+}
+
+/// Sanitizes frequency, lacunarity, and gain for fractal noise accumulation.
+@Inline
+fun SanitizeFreq(freq: F64) -> F64 {
+	if math.IsFinite(freq) {
+		freq
+	} else {
+		0.0
+	}
+}
+
+@Inline
+fun SanitizeLacunarity(lac: F64) -> F64 {
+	if math.IsFinite(lac) {
+		math.Clamp(lac, 0.0, 16.0)
+	} else {
+		2.0
+	}
+}
+
+@Inline
+fun SanitizeGain(gain: F64) -> F64 {
+	if math.IsFinite(gain) {
+		math.Clamp(gain, 0.0, 4.0)
+	} else {
+		0.5
+	}
+}

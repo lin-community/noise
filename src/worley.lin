@@ -1,0 +1,90 @@
+//! Deterministic `@NoGC` 2D Worley (cellular) noise supporting `F1`, `F2`, and `F2MinusF1`.
+
+import core.math
+
+/// Evaluates deterministic 2D Worley (cellular) noise at `(x, y)` in `[0.0, 1.0]`.
+@NoGC
+pub fun Worley2D(x: F64, y: F64, seed: U64, mode: WorleyMode) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+
+	let ix = FastFloor(sx)
+	let iy = FastFloor(sy)
+	let fx = sx - ix as F64
+	let fy = sy - iy as F64
+
+	let hxBase = seed ^ ix as U64 * GOLDEN_64
+	let hxNeg = seed ^ (ix - 1) as U64 * GOLDEN_64
+	let hxPos = seed ^ (ix + 1) as U64 * GOLDEN_64
+
+	var d1 = 1000000000.0
+	var d2 = 1000000000.0
+
+	var dy: I64 = -1
+	for dy <= 1 {
+		let hy = (iy + dy) as U64 * PRIME_Y
+		let py0 = dy as F64 - fy
+
+		let h0 = Mix64(hxNeg ^ hy)
+		let px0 = -1.0 + HashOffsetX(h0) - fx
+		let pyA = py0 + HashOffsetY(h0)
+		let dist0 = px0 * px0 + pyA * pyA
+		if dist0 < d1 {
+			d2 = d1
+			d1 = dist0
+		} else if dist0 < d2 {
+			d2 = dist0
+		}
+
+		let h1 = Mix64(hxBase ^ hy)
+		let px1 = HashOffsetX(h1) - fx
+		let pyB = py0 + HashOffsetY(h1)
+		let dist1 = px1 * px1 + pyB * pyB
+		if dist1 < d1 {
+			d2 = d1
+			d1 = dist1
+		} else if dist1 < d2 {
+			d2 = dist1
+		}
+
+		let h2 = Mix64(hxPos ^ hy)
+		let px2 = 1.0 + HashOffsetX(h2) - fx
+		let pyC = py0 + HashOffsetY(h2)
+		let dist2 = px2 * px2 + pyC * pyC
+		if dist2 < d1 {
+			d2 = d1
+			d1 = dist2
+		} else if dist2 < d2 {
+			d2 = dist2
+		}
+
+		dy += 1
+	}
+
+	match mode {
+		.F1 => ClampUnit(math.Sqrt(d1))
+		.F2 => ClampUnit(math.Sqrt(d2))
+		.F2MinusF1 => ClampUnit(math.Sqrt(d2) - math.Sqrt(d1))
+	}
+}
+
+/// Fills a row-major `w * h` destination sequence with 2D Worley noise sampled at
+/// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
+/// or `dst.Len() < w * h` (overflow-checked).
+pub fun FillWorley2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions, mode: WorleyMode) where S: MutSeq[F64] {
+	if !HasFillCap(dst.Len(), w, h) { return }
+	let freq = SanitizeFreq(opt.freq)
+	let seed = opt.seed
+	var row: I64 = 0
+	for row < h {
+		let py = (y0 + row as F64) * freq
+		let rowOff = row * w
+		var col: I64 = 0
+		for col < w {
+			let px = (x0 + col as F64) * freq
+			dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
+			col += 1
+		}
+		row += 1
+	}
+}

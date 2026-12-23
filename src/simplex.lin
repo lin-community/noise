@@ -1,0 +1,119 @@
+//! Deterministic `@NoGC` 2D and 3D OpenSimplex2-style simplex noise (patent-free).
+//!
+//! - `Simplex2D` evaluates the equilateral triangular simplex lattice (`r^2 = 0.5`).
+//! - `Simplex3D` evaluates the dual simple-cubic BCC lattice (`r^2 = 0.5`, 4 nearest points per grid).
+
+const F2: F64 = 0.36602540378443864676
+const G2: F64 = 0.21132486540518711774
+const SIMPLEX2_SCALE: F64 = 99.2
+
+const TWO_THIRDS: F64 = 0.66666666666666666667
+const SIMPLEX3_SCALE: F64 = 32.0
+const SIMPLEX3_SEED_OFFSET: U64 = 0x517CC1B727220A95u64
+
+@Inline
+@NoGC
+fun Contrib2D(dx: F64, dy: F64, ix: I64, iy: I64, seed: U64) -> F64 {
+	let t = 0.5 - dx * dx - dy * dy
+	if t <= 0.0 { return 0.0 }
+	let t2 = t * t
+	t2 * t2 * Grad2Dot(Hash2(ix, iy, seed), dx, dy)
+}
+
+@Inline
+@NoGC
+fun Contrib3D(dx: F64, dy: F64, dz: F64, ix: I64, iy: I64, iz: I64, seed: U64) -> F64 {
+	let t = 0.5 - dx * dx - dy * dy - dz * dz
+	if t <= 0.0 { return 0.0 }
+	let t2 = t * t
+	t2 * t2 * Grad3Dot(Hash3(ix, iy, iz, seed), dx, dy, dz)
+}
+
+@Inline
+@NoGC
+fun EvalBccGrid3D(xr: F64, yr: F64, zr: F64, seed: U64) -> F64 {
+	let ix = FastRound(xr)
+	let iy = FastRound(yr)
+	let iz = FastRound(zr)
+	let dx = xr - ix as F64
+	let dy = yr - iy as F64
+	let dz = zr - iz as F64
+
+	let sx: I64 = if dx >= 0.0 { 1 } else { -1 }
+	let sy: I64 = if dy >= 0.0 { 1 } else { -1 }
+	let sz: I64 = if dz >= 0.0 { 1 } else { -1 }
+
+	let c0 = Contrib3D(dx, dy, dz, ix, iy, iz, seed)
+	let c1 = Contrib3D(dx - sx as F64, dy, dz, ix + sx, iy, iz, seed)
+	let c2 = Contrib3D(dx, dy - sy as F64, dz, ix, iy + sy, iz, seed)
+	let c3 = Contrib3D(dx, dy, dz - sz as F64, ix, iy, iz + sz, seed)
+	c0 + c1 + c2 + c3
+}
+
+/// Evaluates deterministic 2D OpenSimplex2-style simplex noise at `(x, y)` in `[-1.0, 1.0]`.
+@NoGC
+pub fun Simplex2D(x: F64, y: F64, seed: U64) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+
+	let s = (sx + sy) * F2
+	let i = FastFloor(sx + s)
+	let j = FastFloor(sy + s)
+
+	let t = (i + j) as F64 * G2
+	let x0 = sx - (i as F64 - t)
+	let y0 = sy - (j as F64 - t)
+
+	let i1: I64 = if x0 > y0 { 1 } else { 0 }
+	let j1: I64 = if x0 > y0 { 0 } else { 1 }
+
+	let x1 = x0 - i1 as F64 + G2
+	let y1 = y0 - j1 as F64 + G2
+	let x2 = x0 - 1.0 + 2.0 * G2
+	let y2 = y0 - 1.0 + 2.0 * G2
+
+	let n0 = Contrib2D(x0, y0, i, j, seed)
+	let n1 = Contrib2D(x1, y1, i + i1, j + j1, seed)
+	let n2 = Contrib2D(x2, y2, i + 1, j + 1, seed)
+
+	ClampSym((n0 + n1 + n2) * SIMPLEX2_SCALE)
+}
+
+/// Evaluates deterministic 3D OpenSimplex2-style BCC lattice noise at `(x, y, z)` in `[-1.0, 1.0]`.
+@NoGC
+pub fun Simplex3D(x: F64, y: F64, z: F64, seed: U64) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+	let sz = SanitizeCoord(z)
+
+	let r = (sx + sy + sz) * TWO_THIRDS
+	let xr = r - sx
+	let yr = r - sy
+	let zr = r - sz
+
+	let g0 = EvalBccGrid3D(xr, yr, zr, seed)
+	let g1 = EvalBccGrid3D(xr + 0.5, yr + 0.5, zr + 0.5, seed ^ SIMPLEX3_SEED_OFFSET)
+
+	ClampSym((g0 + g1) * SIMPLEX3_SCALE)
+}
+
+/// Fills a row-major `w * h` destination sequence with 2D simplex noise sampled at
+/// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
+/// or `dst.Len() < w * h` (overflow-checked).
+pub fun FillSimplex2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
+	if !HasFillCap(dst.Len(), w, h) { return }
+	let freq = SanitizeFreq(opt.freq)
+	let seed = opt.seed
+	var row: I64 = 0
+	for row < h {
+		let py = (y0 + row as F64) * freq
+		let rowOff = row * w
+		var col: I64 = 0
+		for col < w {
+			let px = (x0 + col as F64) * freq
+			dst.Set(rowOff + col, Simplex2D(px, py, seed))
+			col += 1
+		}
+		row += 1
+	}
+}

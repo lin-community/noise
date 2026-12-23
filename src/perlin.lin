@@ -1,0 +1,125 @@
+//! Deterministic `@NoGC` 2D/3D Perlin gradient noise and 2D Value noise.
+
+const PERLIN2_SCALE: F64 = 1.41421356237309504880
+
+/// Evaluates deterministic 2D Perlin noise at `(x, y)` in `[-1.0, 1.0]`.
+@NoGC
+pub fun Perlin2D(x: F64, y: F64, seed: U64) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+
+	let x0 = FastFloor(sx)
+	let y0 = FastFloor(sy)
+
+	let fx = sx - x0 as F64
+	let fy = sy - y0 as F64
+	let u = Fade(fx)
+	let v = Fade(fy)
+
+	let hx0 = seed ^ x0 as U64 * GOLDEN_64
+	let hx1 = seed ^ (x0 + 1) as U64 * GOLDEN_64
+	let hy0 = y0 as U64 * PRIME_Y
+	let hy1 = (y0 + 1) as U64 * PRIME_Y
+
+	let n00 = Grad2Dot(Mix64(hx0 ^ hy0), fx, fy)
+	let n10 = Grad2Dot(Mix64(hx1 ^ hy0), fx - 1.0, fy)
+	let n01 = Grad2Dot(Mix64(hx0 ^ hy1), fx, fy - 1.0)
+	let n11 = Grad2Dot(Mix64(hx1 ^ hy1), fx - 1.0, fy - 1.0)
+
+	let nx0 = LerpF64(n00, n10, u)
+	let nx1 = LerpF64(n01, n11, u)
+	ClampSym(LerpF64(nx0, nx1, v) * PERLIN2_SCALE)
+}
+
+/// Evaluates deterministic 3D Perlin noise at `(x, y, z)` in `[-1.0, 1.0]`.
+@NoGC
+pub fun Perlin3D(x: F64, y: F64, z: F64, seed: U64) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+	let sz = SanitizeCoord(z)
+
+	let x0 = FastFloor(sx)
+	let y0 = FastFloor(sy)
+	let z0 = FastFloor(sz)
+
+	let fx = sx - x0 as F64
+	let fy = sy - y0 as F64
+	let fz = sz - z0 as F64
+	let u = Fade(fx)
+	let v = Fade(fy)
+	let w = Fade(fz)
+
+	let hx0 = seed ^ x0 as U64 * GOLDEN_64
+	let hx1 = seed ^ (x0 + 1) as U64 * GOLDEN_64
+	let hy0 = y0 as U64 * PRIME_Y
+	let hy1 = (y0 + 1) as U64 * PRIME_Y
+	let hz0 = z0 as U64 * PRIME_Z
+	let hz1 = (z0 + 1) as U64 * PRIME_Z
+
+	let n000 = Grad3Dot(Mix64(hx0 ^ hy0 ^ hz0), fx, fy, fz)
+	let n100 = Grad3Dot(Mix64(hx1 ^ hy0 ^ hz0), fx - 1.0, fy, fz)
+	let n010 = Grad3Dot(Mix64(hx0 ^ hy1 ^ hz0), fx, fy - 1.0, fz)
+	let n110 = Grad3Dot(Mix64(hx1 ^ hy1 ^ hz0), fx - 1.0, fy - 1.0, fz)
+	let n001 = Grad3Dot(Mix64(hx0 ^ hy0 ^ hz1), fx, fy, fz - 1.0)
+	let n101 = Grad3Dot(Mix64(hx1 ^ hy0 ^ hz1), fx - 1.0, fy, fz - 1.0)
+	let n011 = Grad3Dot(Mix64(hx0 ^ hy1 ^ hz1), fx, fy - 1.0, fz - 1.0)
+	let n111 = Grad3Dot(Mix64(hx1 ^ hy1 ^ hz1), fx - 1.0, fy - 1.0, fz - 1.0)
+
+	let nx00 = LerpF64(n000, n100, u)
+	let nx10 = LerpF64(n010, n110, u)
+	let nx01 = LerpF64(n001, n101, u)
+	let nx11 = LerpF64(n011, n111, u)
+	let nxy0 = LerpF64(nx00, nx10, v)
+	let nxy1 = LerpF64(nx01, nx11, v)
+	ClampSym(LerpF64(nxy0, nxy1, w))
+}
+
+/// Evaluates deterministic 2D Value noise with quintic interpolation in `[-1.0, 1.0]`.
+@NoGC
+pub fun Value2D(x: F64, y: F64, seed: U64) -> F64 {
+	let sx = SanitizeCoord(x)
+	let sy = SanitizeCoord(y)
+
+	let x0 = FastFloor(sx)
+	let y0 = FastFloor(sy)
+
+	let fx = sx - x0 as F64
+	let fy = sy - y0 as F64
+	let u = Fade(fx)
+	let v = Fade(fy)
+
+	let hx0 = seed ^ x0 as U64 * GOLDEN_64
+	let hx1 = seed ^ (x0 + 1) as U64 * GOLDEN_64
+	let hy0 = y0 as U64 * PRIME_Y
+	let hy1 = (y0 + 1) as U64 * PRIME_Y
+
+	let v00 = HashToNegOneOne(Mix64(hx0 ^ hy0))
+	let v10 = HashToNegOneOne(Mix64(hx1 ^ hy0))
+	let v01 = HashToNegOneOne(Mix64(hx0 ^ hy1))
+	let v11 = HashToNegOneOne(Mix64(hx1 ^ hy1))
+
+	let nx0 = LerpF64(v00, v10, u)
+	let nx1 = LerpF64(v01, v11, u)
+	ClampSym(LerpF64(nx0, nx1, v))
+}
+
+/// Fills a row-major `w * h` destination sequence with 2D Perlin noise sampled at
+/// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
+/// or `dst.Len() < w * h` (overflow-checked).
+pub fun FillPerlin2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
+	if !HasFillCap(dst.Len(), w, h) { return }
+	let freq = SanitizeFreq(opt.freq)
+	let seed = opt.seed
+	var row: I64 = 0
+	for row < h {
+		let py = (y0 + row as F64) * freq
+		let rowOff = row * w
+		var col: I64 = 0
+		for col < w {
+			let px = (x0 + col as F64) * freq
+			dst.Set(rowOff + col, Perlin2D(px, py, seed))
+			col += 1
+		}
+		row += 1
+	}
+}
