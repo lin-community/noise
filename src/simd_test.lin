@@ -1,0 +1,325 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.cpu
+import core.math
+import std.testing
+
+const DIFF_EPS: F64 = 1e-12
+
+fun MakeSimdTestBuf(n: I64) -> List[F64] {
+	var out = List[F64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(0.0)
+		i += 1
+	}
+	out
+}
+
+fun MaxDiffBuf(a: Slice[F64], b: Slice[F64]) -> F64 {
+	var maxD = 0.0
+	var i: I64 = 0
+	for i < a.Len() {
+		let d = math.Abs(a[i] - b[i])
+		if !math.IsFinite(a[i]) || !math.IsFinite(b[i]) { return 1e9 }
+		if d > maxD {
+			maxD = d
+		}
+		i += 1
+	}
+	maxD
+}
+
+@Test
+fun TestCpuDispatchFlagsDeterminism(t: ^testing.Test) {
+	let m1 = cpu.FeatureMask()
+	let m2 = cpu.FeatureMask()
+	t.Equal(m1, m2)
+	t.Equal(HasAvx2(), BuildTarget.ARCH == .X86_64 && cpu.Has(.Avx2))
+	t.Equal(HasSimd128(), BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32)
+}
+
+@Test
+fun TestSimdDifferentialPerlin2D(t: ^testing.Test) {
+	let widths: Slice[I64] = [1, 2, 3, 4, 5, 7, 13, 16, 33, 65]
+	let heights: Slice[I64] = [1, 2, 3, 5, 7, 11]
+	let freqs: Slice[F64] = [0.0, -0.0, 0.005, 0.01, 0.08, 0.37, 0.73, 1.45, -0.07, -0.53]
+	let seeds: Slice[U64] = [0u64, 1u64, 1337u64, 0xDEADBEEF12345678u64, 0xFFFFFFFFFFFFFFFFu64]
+
+	var cases: I64 = 0
+	var rng: U64 = 0x123456789ABCDEF0u64
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h = heights[wi % heights.Len()]
+		var refBuf = MakeSimdTestBuf(w * h)
+		var simd2Buf = MakeSimdTestBuf(w * h)
+		var simd4Buf = MakeSimdTestBuf(w * h)
+		var pubBuf = MakeSimdTestBuf(w * h)
+
+		var fi: I64 = 0
+		for fi < 6 {
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r1 = Mix64(rng)
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r2 = Mix64(rng)
+			let freq = freqs[(wi + fi) % freqs.Len()]
+			let seed = seeds[(wi + fi) % seeds.Len()]
+			let x0 = ((r1 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let y0 = ((r2 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let opt = Noise2dOptions{
+				seed: seed
+				freq: freq
+				octaves: 1
+				lacunarity: 2.0
+				gain: 0.5
+			}
+
+			FillPerlin2DScalar(var refBuf, w, h, x0, y0, freq, seed)
+			FillPerlin2DSimd128(var simd2Buf, w, h, x0, y0, freq, seed)
+			FillPerlin2DAvx2(var simd4Buf, w, h, x0, y0, freq, seed)
+			FillPerlin2D(var pubBuf, w, h, x0, y0, opt)
+
+			let d2 = MaxDiffBuf(refBuf.AsSlice(), simd2Buf.AsSlice())
+			let d4 = MaxDiffBuf(refBuf.AsSlice(), simd4Buf.AsSlice())
+			let dp = MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice())
+			t.Assert(d2 <= DIFF_EPS, "Perlin2D simd128 diff=${d2} case=${cases}")
+			t.Assert(d4 <= DIFF_EPS, "Perlin2D avx2 diff=${d4} case=${cases}")
+			t.Assert(dp <= DIFF_EPS, "Perlin2D pub diff=${dp} case=${cases}")
+			cases += 1
+			fi += 1
+		}
+		wi += 1
+	}
+	t.Assert(cases == 60, "expected 60 Perlin2D differential cases")
+}
+
+@Test
+fun TestSimdDifferentialSimplex2D(t: ^testing.Test) {
+	let widths: Slice[I64] = [1, 2, 3, 4, 5, 7, 13, 16, 33, 65]
+	let heights: Slice[I64] = [1, 2, 3, 5, 7, 11]
+	let freqs: Slice[F64] = [0.0, -0.0, 0.005, 0.01, 0.08, 0.37, 0.73, 1.45, -0.07, -0.53]
+	let seeds: Slice[U64] = [0u64, 1u64, 1337u64, 0xCAFEBABE87654321u64, 0xFFFFFFFFFFFFFFFFu64]
+
+	var cases: I64 = 0
+	var rng: U64 = 0x243F6A8885A308D3u64
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h = heights[wi % heights.Len()]
+		var refBuf = MakeSimdTestBuf(w * h)
+		var simd2Buf = MakeSimdTestBuf(w * h)
+		var simd4Buf = MakeSimdTestBuf(w * h)
+		var pubBuf = MakeSimdTestBuf(w * h)
+
+		var fi: I64 = 0
+		for fi < 6 {
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r1 = Mix64(rng)
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r2 = Mix64(rng)
+			let freq = freqs[(wi + fi) % freqs.Len()]
+			let seed = seeds[(wi + fi) % seeds.Len()]
+			let x0 = ((r1 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let y0 = ((r2 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let opt = Noise2dOptions{
+				seed: seed
+				freq: freq
+				octaves: 1
+				lacunarity: 2.0
+				gain: 0.5
+			}
+
+			FillSimplex2DScalar(var refBuf, w, h, x0, y0, freq, seed)
+			FillSimplex2DSimd128(var simd2Buf, w, h, x0, y0, freq, seed)
+			FillSimplex2DAvx2(var simd4Buf, w, h, x0, y0, freq, seed)
+			FillSimplex2D(var pubBuf, w, h, x0, y0, opt)
+
+			let d2 = MaxDiffBuf(refBuf.AsSlice(), simd2Buf.AsSlice())
+			let d4 = MaxDiffBuf(refBuf.AsSlice(), simd4Buf.AsSlice())
+			let dp = MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice())
+			t.Assert(d2 <= DIFF_EPS, "Simplex2D simd128 diff=${d2} case=${cases}")
+			t.Assert(d4 <= DIFF_EPS, "Simplex2D avx2 diff=${d4} case=${cases}")
+			t.Assert(dp <= DIFF_EPS, "Simplex2D pub diff=${dp} case=${cases}")
+			cases += 1
+			fi += 1
+		}
+		wi += 1
+	}
+	t.Assert(cases == 60, "expected 60 Simplex2D differential cases")
+}
+
+@Test
+fun TestSimdDifferentialWorley2D(t: ^testing.Test) {
+	let widths: Slice[I64] = [1, 2, 3, 4, 5, 7, 13, 16, 33, 65]
+	let heights: Slice[I64] = [1, 2, 3, 5, 7, 11]
+	let freqs: Slice[F64] = [0.0, 0.01, 0.08, 0.25, 0.73, 1.35, -0.09, -0.41]
+	let seeds: Slice[U64] = [0u64, 42u64, 1337u64, 0x0123456789ABCDEFu64, 0xFFFFFFFFFFFFFFFFu64]
+	let modes: Slice[WorleyMode] = [.F1, .F2, .F2MinusF1]
+
+	var cases: I64 = 0
+	var rng: U64 = 0xB7E151628AED2A6Au64
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h = heights[wi % heights.Len()]
+		var refBuf = MakeSimdTestBuf(w * h)
+		var simd2Buf = MakeSimdTestBuf(w * h)
+		var simd4Buf = MakeSimdTestBuf(w * h)
+		var pubBuf = MakeSimdTestBuf(w * h)
+
+		var fi: I64 = 0
+		for fi < 6 {
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r1 = Mix64(rng)
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r2 = Mix64(rng)
+			let freq = freqs[(wi + fi) % freqs.Len()]
+			let seed = seeds[(wi + fi) % seeds.Len()]
+			let mode = modes[(wi + fi) % modes.Len()]
+			let x0 = ((r1 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let y0 = ((r2 & 0xFFFFu64) as F64 - 32768.0) * 0.03125
+			let opt = Noise2dOptions{
+				seed: seed
+				freq: freq
+				octaves: 1
+				lacunarity: 2.0
+				gain: 0.5
+			}
+
+			FillWorley2DScalar(var refBuf, w, h, x0, y0, freq, seed, mode)
+			FillWorley2DSimd128(var simd2Buf, w, h, x0, y0, freq, seed, mode)
+			FillWorley2DAvx2(var simd4Buf, w, h, x0, y0, freq, seed, mode)
+			FillWorley2D(var pubBuf, w, h, x0, y0, opt, mode)
+
+			let d2 = MaxDiffBuf(refBuf.AsSlice(), simd2Buf.AsSlice())
+			let d4 = MaxDiffBuf(refBuf.AsSlice(), simd4Buf.AsSlice())
+			let dp = MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice())
+			t.Assert(d2 <= DIFF_EPS, "Worley2D simd128 diff=${d2} case=${cases}")
+			t.Assert(d4 <= DIFF_EPS, "Worley2D avx2 diff=${d4} case=${cases}")
+			t.Assert(dp <= DIFF_EPS, "Worley2D pub diff=${dp} case=${cases}")
+			cases += 1
+			fi += 1
+		}
+		wi += 1
+	}
+	t.Assert(cases == 60, "expected 60 Worley2D differential cases")
+}
+
+@Test
+fun TestSimdDifferentialFbm2D(t: ^testing.Test) {
+	let widths: Slice[I64] = [1, 2, 3, 4, 5, 7, 17, 63, 64, 65, 129]
+	let heights: Slice[I64] = [1, 2, 3, 4, 5]
+	let freqs: Slice[F64] = [0.0, 0.01, 0.05, 0.08, 0.21, -0.06]
+	let octList: Slice[I64] = [1, 2, 3, 4, 5, 6]
+	let lacs: Slice[F64] = [2.0, 1.5, 2.13, 3.0, 0.5]
+	let gains: Slice[F64] = [0.5, 0.25, 0.7, 1.0, 0.0]
+	let seeds: Slice[U64] = [0u64, 7u64, 1337u64, 0x9988776655443322u64]
+
+	var cases: I64 = 0
+	var rng: U64 = 0xF0E1D2C3B4A59687u64
+	var wi: I64 = 0
+	for wi < widths.Len() {
+		let w = widths[wi]
+		let h = heights[wi % heights.Len()]
+		var refBuf = MakeSimdTestBuf(w * h)
+		var simd2Buf = MakeSimdTestBuf(w * h)
+		var simd4Buf = MakeSimdTestBuf(w * h)
+		var pubBuf = MakeSimdTestBuf(w * h)
+
+		var fi: I64 = 0
+		for fi < 6 {
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r1 = Mix64(rng)
+			rng = rng + 0x9E3779B97F4A7C15u64
+			let r2 = Mix64(rng)
+			let x0 = ((r1 & 0x3FFFu64) as F64 - 8192.0) * 0.0625
+			let y0 = ((r2 & 0x3FFFu64) as F64 - 8192.0) * 0.0625
+			let opt = Noise2dOptions{
+				seed: seeds[(wi + fi) % seeds.Len()]
+				freq: freqs[(wi + fi) % freqs.Len()]
+				octaves: octList[(wi + fi) % octList.Len()]
+				lacunarity: lacs[(wi + fi) % lacs.Len()]
+				gain: gains[(wi + fi) % gains.Len()]
+			}
+
+			FillFbm2DScalar(var refBuf, w, h, x0, y0, opt)
+			FillFbm2DSimd128(var simd2Buf, w, h, x0, y0, opt)
+			FillFbm2DAvx2(var simd4Buf, w, h, x0, y0, opt)
+			FillFbm2D(var pubBuf, w, h, x0, y0, opt)
+
+			let d2 = MaxDiffBuf(refBuf.AsSlice(), simd2Buf.AsSlice())
+			let d4 = MaxDiffBuf(refBuf.AsSlice(), simd4Buf.AsSlice())
+			let dp = MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice())
+			t.Assert(d2 <= DIFF_EPS, "Fbm2D simd128 diff=${d2} case=${cases}")
+			t.Assert(d4 <= DIFF_EPS, "Fbm2D avx2 diff=${d4} case=${cases}")
+			t.Assert(dp <= DIFF_EPS, "Fbm2D pub diff=${dp} case=${cases}")
+			cases += 1
+			fi += 1
+		}
+		wi += 1
+	}
+	t.Assert(cases == 66, "expected 66 Fbm2D differential cases")
+}
+
+@Test
+fun TestSimdAdversarialFallbackAndBoundary(t: ^testing.Test) {
+	let nan = 0.0 / 0.0
+	let pinf = 1.0 / 0.0
+	let ninf = -1.0 / 0.0
+	let badX: Slice[F64] = [nan, pinf, ninf, 1e16, -1e16, 1e14]
+	let badFreq: Slice[F64] = [nan, pinf, 1e10, 0.05]
+
+	var refBuf = MakeSimdTestBuf(16)
+	var pubBuf = MakeSimdTestBuf(16)
+	var i: I64 = 0
+	for i < badX.Len() {
+		let x0 = badX[i]
+		let freq = badFreq[i % badFreq.Len()]
+		let opt = Noise2dOptions{
+			seed: 99u64
+			freq: freq
+			octaves: 4
+			lacunarity: 2.0
+			gain: 0.5
+		}
+		let cleanOpt = Noise2dOptions{
+			seed: 99u64
+			freq: SanitizeFreq(freq)
+			octaves: 4
+			lacunarity: 2.0
+			gain: 0.5
+		}
+		t.Assert(!AreGridCoordsSafe(x0, 0.0, 4, 4, freq) || math.IsFinite(x0 * freq))
+
+		FillPerlin2DScalar(var refBuf, 4, 4, x0, x0, cleanOpt.freq, cleanOpt.seed)
+		FillPerlin2D(var pubBuf, 4, 4, x0, x0, opt)
+		t.Assert(MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice()) <= DIFF_EPS)
+
+		FillSimplex2DScalar(var refBuf, 4, 4, x0, x0, cleanOpt.freq, cleanOpt.seed)
+		FillSimplex2D(var pubBuf, 4, 4, x0, x0, opt)
+		t.Assert(MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice()) <= DIFF_EPS)
+
+		FillWorley2DScalar(var refBuf, 4, 4, x0, x0, cleanOpt.freq, cleanOpt.seed, .F2MinusF1)
+		FillWorley2D(var pubBuf, 4, 4, x0, x0, opt, .F2MinusF1)
+		t.Assert(MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice()) <= DIFF_EPS)
+
+		FillFbm2DScalar(var refBuf, 4, 4, x0, x0, cleanOpt)
+		FillFbm2D(var pubBuf, 4, 4, x0, x0, opt)
+		t.Assert(MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice()) <= DIFF_EPS)
+		i += 1
+	}
+
+	// Huge FBM lacunarity triggering per-octave safety fallback.
+	let hugeOpt = Noise2dOptions{
+		seed: 1337u64
+		freq: 1.0
+		octaves: 20
+		lacunarity: 16.0
+		gain: 0.5
+	}
+	t.Assert(!AreFbmCoordsSafe(1.0, 1.0, 4, 4, hugeOpt))
+	FillFbm2DScalar(var refBuf, 4, 4, 1.0, 1.0, hugeOpt)
+	FillFbm2D(var pubBuf, 4, 4, 1.0, 1.0, hugeOpt)
+	t.Assert(MaxDiffBuf(refBuf.AsSlice(), pubBuf.AsSlice()) <= DIFF_EPS)
+}

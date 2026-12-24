@@ -75,16 +75,15 @@ pub fun FillWorley2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise
 	if !HasFillCap(dst.Len(), w, h) { return }
 	let freq = SanitizeFreq(opt.freq)
 	let seed = opt.seed
-	var row: I64 = 0
-	for row < h {
-		let py = (y0 + row as F64) * freq
-		let rowOff = row * w
-		var col: I64 = 0
-		for col < w {
-			let px = (x0 + col as F64) * freq
-			dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
-			col += 1
-		}
-		row += 1
+	if !AreGridCoordsSafe(x0, y0, w, h, freq) {
+		FillWorley2DScalar(var dst, w, h, x0, y0, freq, seed, mode)
+		return
+	}
+	if HasAvx2() {
+		FillWorley2DAvx2(var dst, w, h, x0, y0, freq, seed, mode)
+	} else if HasSimd128() {
+		FillWorley2DSimd128(var dst, w, h, x0, y0, freq, seed, mode)
+	} else {
+		FillWorley2DScalar(var dst, w, h, x0, y0, freq, seed, mode)
 	}
 }

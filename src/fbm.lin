@@ -139,15 +139,15 @@ pub fun FillFbm2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dO
 		lacunarity: SanitizeLacunarity(opt.lacunarity)
 		gain: SanitizeGain(opt.gain)
 	}
-	var row: I64 = 0
-	for row < h {
-		let py = y0 + row as F64
-		let rowOff = row * w
-		var col: I64 = 0
-		for col < w {
-			dst.Set(rowOff + col, Fbm2D(x0 + col as F64, py, cleanOpt))
-			col += 1
-		}
-		row += 1
+	if !AreFbmCoordsSafe(x0, y0, w, h, cleanOpt) {
+		FillFbm2DScalar(var dst, w, h, x0, y0, cleanOpt)
+		return
+	}
+	if HasAvx2() {
+		FillFbm2DAvx2(var dst, w, h, x0, y0, cleanOpt)
+	} else if HasSimd128() {
+		FillFbm2DSimd128(var dst, w, h, x0, y0, cleanOpt)
+	} else {
+		FillFbm2DScalar(var dst, w, h, x0, y0, cleanOpt)
 	}
 }
