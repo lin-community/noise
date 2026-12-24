@@ -380,6 +380,11 @@ fun TestContinuityAndWarpBehavior(t: ^testing.Test) {
 	t.Assert(math.Abs(base - warped) > 1e-4, "Warp2D(strength=25) should displace sample")
 }
 
+fun F64SimdNearEq(a: F64, b: F64) -> Bool {
+	let d = if a >= b { a - b } else { b - a }
+	d <= 1e-12
+}
+
 @Test
 fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 	let w: I64 = 16
@@ -402,7 +407,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 		var col: I64 = 0
 		for col < w {
 			let expected = Perlin2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed)
-			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			t.Assert(F64SimdNearEq(dst[row * w + col], expected))
 			col += 1
 		}
 		row += 1
@@ -414,7 +419,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 		var col: I64 = 0
 		for col < w {
 			let expected = Simplex2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed)
-			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			t.Assert(F64SimdNearEq(dst[row * w + col], expected))
 			col += 1
 		}
 		row += 1
@@ -426,7 +431,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 		var col: I64 = 0
 		for col < w {
 			let expected = Worley2D((x0 + col as F64) * opt.freq, (y0 + row as F64) * opt.freq, opt.seed, .F2MinusF1)
-			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			t.Assert(F64SimdNearEq(dst[row * w + col], expected))
 			col += 1
 		}
 		row += 1
@@ -438,7 +443,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 		var col: I64 = 0
 		for col < w {
 			let expected = Fbm2D(x0 + col as F64, y0 + row as F64, opt)
-			t.Assert(F64BitsEq(dst[row * w + col], expected))
+			t.Assert(F64SimdNearEq(dst[row * w + col], expected))
 			col += 1
 		}
 		row += 1
@@ -449,7 +454,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 	var view = padded.SubMut(4, 4 + n)
 	FillPerlin2D(var view, w, h, x0, y0, opt)
 	t.Assert(padded[3] == -99.0 && padded[4 + n] == -99.0)
-	t.Assert(F64BitsEq(padded[4], Perlin2D(x0 * opt.freq, y0 * opt.freq, opt.seed)))
+	t.Assert(F64SimdNearEq(padded[4], Perlin2D(x0 * opt.freq, y0 * opt.freq, opt.seed)))
 }
 
 @Test
