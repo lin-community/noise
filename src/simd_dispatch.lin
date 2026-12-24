@@ -1,0 +1,34 @@
+//! Runtime CPU feature dispatch and coordinate-safety guards for `@NoGC` SIMD batch noise kernels.
+
+@file:NoGC
+
+import core.cpu
+import core.math
+
+@Inline
+fun HasAvx2() -> Bool {
+	BuildTarget.ARCH == .X86_64 && cpu.Has(.Avx2)
+}
+
+@Inline
+fun HasSimd128() -> Bool {
+	BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32
+}
+
+@Inline
+fun IsCoordInRange(x: F64) -> Bool {
+	x > -COORD_LIMIT && x < COORD_LIMIT
+}
+
+@Inline
+fun AreGridCoordsSafe(x0: F64, y0: F64, w: I64, h: I64, freq: F64) -> Bool {
+	if !math.IsFinite(x0) || !math.IsFinite(y0) || !math.IsFinite(freq) {
+		return false
+	}
+	let xEnd = x0 + (w - 1) as F64
+	let yEnd = y0 + (h - 1) as F64
+	if !IsCoordInRange(x0) || !IsCoordInRange(xEnd) || !IsCoordInRange(y0) || !IsCoordInRange(yEnd) {
+		return false
+	}
+	IsCoordInRange(x0 * freq) && IsCoordInRange(xEnd * freq) && IsCoordInRange(y0 * freq) && IsCoordInRange(yEnd * freq)
+}

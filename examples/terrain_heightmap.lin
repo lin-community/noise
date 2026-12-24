@@ -1,0 +1,109 @@
+//! Deterministic 2D procedural terrain heightmap example.
+//! Combines SIMD batch FBM elevation, Worley cellular ridges, domain-warped coastlines,
+//! and ridged mountain crests into an ASCII biome preview.
+
+import noise
+
+const WIDTH: I64 = 48
+const HEIGHT: I64 = 20
+
+fun AllocField(n: I64) -> List[F64] {
+	var buf = List[F64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		buf.Push(0.0)
+		i += 1
+	}
+	buf
+}
+
+fun TileChar(elev: F64, ridge: F64) -> String {
+	if elev < -0.22 {
+		"~"
+	} else if elev < -0.05 {
+		"."
+	} else if elev < 0.14 {
+		","
+	} else if elev < 0.30 {
+		":"
+	} else if elev < 0.46 || ridge < 0.55 {
+		"^"
+	} else {
+		"#"
+	}
+}
+
+pub fun Main() -> I64 {
+	let baseOpt = noise.Noise2dOptions{
+		seed: 20260420u64
+		freq: 0.06
+		octaves: 5
+		lacunarity: 2.0
+		gain: 0.5
+	}
+	let ridgeOpt = noise.Noise2dOptions{
+		seed: 9091u64
+		freq: 0.09
+		octaves: 4
+		lacunarity: 2.1
+		gain: 0.48
+	}
+	let cellOpt = noise.Noise2dOptions{
+		seed: 4242u64
+		freq: 0.12
+		octaves: 1
+		lacunarity: 2.0
+		gain: 0.5
+	}
+
+	var elevation = AllocField(WIDTH * HEIGHT)
+	var crags = AllocField(WIDTH * HEIGHT)
+
+	noise.FillFbm2D(var elevation, WIDTH, HEIGHT, 0.0, 0.0, baseOpt)
+	noise.FillWorley2D(var crags, WIDTH, HEIGHT, 0.0, 0.0, cellOpt, .F2MinusF1)
+
+	var minH: F64 = 10.0
+	var maxH: F64 = -10.0
+	var sumH: F64 = 0.0
+	var waterTiles: I64 = 0
+	var peakTiles: I64 = 0
+
+	var row: I64 = 0
+	for row < HEIGHT {
+		var line = ""
+		var col: I64 = 0
+		for col < WIDTH {
+			let idx = row * WIDTH + col
+			let x = col as F64
+			let y = row as F64
+
+			let warped = noise.Warp2D(x, y, 4.0, baseOpt)
+			let ridge = noise.Ridged2D(x, y, ridgeOpt)
+			let moisture = noise.Simplex2D(x * 0.05, y * 0.05, 777u64)
+
+			let h = elevation[idx] * 0.55 + warped * 0.25 + ridge * 0.20 + moisture * 0.08 - (1.0 - crags[idx]) * 0.12
+			if h < minH {
+				minH = h
+			}
+			if h > maxH {
+				maxH = h
+			}
+			sumH += h
+			if h < -0.05 {
+				waterTiles += 1
+			}
+			if h >= 0.46 && ridge >= 0.55 {
+				peakTiles += 1
+			}
+			line = line + TileChar(h, ridge)
+			col += 1
+		}
+		Println(line)
+		row += 1
+	}
+
+	let total = WIDTH * HEIGHT
+	let meanH = sumH / total as F64
+	Println("stats: min=" + minH.ToString() + " max=" + maxH.ToString() + " mean=" + meanH.ToString() + " water=" + waterTiles.ToString() + " peaks=" + peakTiles.ToString())
+	0
+}
