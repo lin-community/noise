@@ -7,7 +7,7 @@ import std.testing
 const DIFF_EPS: F64 = 1e-12
 
 fun MakeSimdTestBuf(n: I64) -> List[F64] {
-	var out = List[F64].WithCapacity(n)
+	let out = List[F64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(0.0)
@@ -21,7 +21,9 @@ fun MaxDiffBuf(a: Slice[F64], b: Slice[F64]) -> F64 {
 	var i: I64 = 0
 	for i < a.Len() {
 		let d = math.Abs(a[i] - b[i])
-		if !math.IsFinite(a[i]) || !math.IsFinite(b[i]) { return 1e9 }
+		if !math.IsFinite(a[i]) || !math.IsFinite(b[i]) {
+			return 1e9
+		}
 		if d > maxD {
 			maxD = d
 		}
@@ -36,7 +38,8 @@ fun TestCpuDispatchFlagsDeterminism(t: ^testing.Test) {
 	let m2 = cpu.FeatureMask()
 	t.Equal(m1, m2)
 	t.Equal(HasAvx2(), BuildTarget.ARCH == .X86_64 && cpu.Has(.Avx2))
-	t.Equal(HasSimd128(), BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32)
+	t.Equal(HasSimd128(), (BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd)) ||
+		(BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42)) || BuildTarget.ARCH == .Wasm32)
 }
 
 @Test

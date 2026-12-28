@@ -15,7 +15,9 @@ const SIMPLEX3_SEED_OFFSET: U64 = 0x517CC1B727220A95u64
 @NoGC
 fun Contrib2D(dx: F64, dy: F64, ix: I64, iy: I64, seed: U64) -> F64 {
 	let t = 0.5 - dx * dx - dy * dy
-	if t <= 0.0 { return 0.0 }
+	if t <= 0.0 {
+		return 0.0
+	}
 	let t2 = t * t
 	t2 * t2 * Grad2Dot(Hash2(ix, iy, seed), dx, dy)
 }
@@ -24,7 +26,9 @@ fun Contrib2D(dx: F64, dy: F64, ix: I64, iy: I64, seed: U64) -> F64 {
 @NoGC
 fun Contrib3D(dx: F64, dy: F64, dz: F64, ix: I64, iy: I64, iz: I64, seed: U64) -> F64 {
 	let t = 0.5 - dx * dx - dy * dy - dz * dz
-	if t <= 0.0 { return 0.0 }
+	if t <= 0.0 {
+		return 0.0
+	}
 	let t2 = t * t
 	t2 * t2 * Grad3Dot(Hash3(ix, iy, iz, seed), dx, dy, dz)
 }
@@ -101,7 +105,9 @@ pub fun Simplex3D(x: F64, y: F64, z: F64, seed: U64) -> F64 {
 /// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
 /// or `dst.Len() < w * h` (overflow-checked).
 pub fun FillSimplex2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
-	if !HasFillCap(dst.Len(), w, h) { return }
+	if !HasFillCap(dst.Len(), w, h) {
+		return
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let seed = opt.seed
 	if !AreGridCoordsSafe(x0, y0, w, h, freq) {

@@ -8,7 +8,7 @@ struct FillBenchState {
 }
 
 fun NewBenchBuf(n: I64) -> List[F64] {
-	var buf = List[F64].WithCapacity(n)
+	let buf = List[F64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		buf.Push(0.0)
@@ -21,7 +21,7 @@ def FillBenchState {
 	fun RunPerlin(var self, w: I64, h: I64) -> F64 {
 		let offset = (self.iter & 255) as F64 * 1.5
 		let opt = Noise2dOptions{
-			seed: 1337u64 + (self.iter as U64 & 7u64)
+			seed: 1337u64 + ((self.iter as U64) & 7u64)
 			freq: 0.01
 			octaves: 1
 			lacunarity: 2.0
@@ -36,7 +36,7 @@ def FillBenchState {
 	fun RunSimplex(var self, w: I64, h: I64) -> F64 {
 		let offset = (self.iter & 255) as F64 * 1.5
 		let opt = Noise2dOptions{
-			seed: 1337u64 + (self.iter as U64 & 7u64)
+			seed: 1337u64 + ((self.iter as U64) & 7u64)
 			freq: 0.01
 			octaves: 1
 			lacunarity: 2.0
@@ -51,7 +51,7 @@ def FillBenchState {
 	fun RunWorley(var self, w: I64, h: I64) -> F64 {
 		let offset = (self.iter & 255) as F64 * 1.5
 		let opt = Noise2dOptions{
-			seed: 1337u64 + (self.iter as U64 & 7u64)
+			seed: 1337u64 + ((self.iter as U64) & 7u64)
 			freq: 0.02
 			octaves: 1
 			lacunarity: 2.0
@@ -66,7 +66,7 @@ def FillBenchState {
 	fun RunFbm(var self, w: I64, h: I64) -> F64 {
 		let offset = (self.iter & 255) as F64 * 1.5
 		let opt = Noise2dOptions{
-			seed: 1337u64 + (self.iter as U64 & 7u64)
+			seed: 1337u64 + ((self.iter as U64) & 7u64)
 			freq: 0.01
 			octaves: 4
 			lacunarity: 2.0
@@ -85,7 +85,7 @@ fun BenchPerlin2dFill512(b: ^testing.Bench) {
 	let h: I64 = 512
 	let state = box FillBenchState{ buf: NewBenchBuf(w * h); iter: 0 }
 	b.SetBytes(w * h * 8)
-	b.Iter(() => { b.Keep(state.RunPerlin(w, h)) })
+	b.Iter { => b.Keep(state.RunPerlin(w, h)) }
 }
 
 @Bench
@@ -94,7 +94,7 @@ fun BenchSimplex2dFill512(b: ^testing.Bench) {
 	let h: I64 = 512
 	let state = box FillBenchState{ buf: NewBenchBuf(w * h); iter: 0 }
 	b.SetBytes(w * h * 8)
-	b.Iter(() => { b.Keep(state.RunSimplex(w, h)) })
+	b.Iter { => b.Keep(state.RunSimplex(w, h)) }
 }
 
 @Bench
@@ -103,7 +103,7 @@ fun BenchWorley2dFill256(b: ^testing.Bench) {
 	let h: I64 = 256
 	let state = box FillBenchState{ buf: NewBenchBuf(w * h); iter: 0 }
 	b.SetBytes(w * h * 8)
-	b.Iter(() => { b.Keep(state.RunWorley(w, h)) })
+	b.Iter { => b.Keep(state.RunWorley(w, h)) }
 }
 
 @Bench
@@ -112,5 +112,5 @@ fun BenchFbm4Octaves512(b: ^testing.Bench) {
 	let h: I64 = 512
 	let state = box FillBenchState{ buf: NewBenchBuf(w * h); iter: 0 }
 	b.SetBytes(w * h * 8)
-	b.Iter(() => { b.Keep(state.RunFbm(w, h)) })
+	b.Iter { => b.Keep(state.RunFbm(w, h)) }
 }

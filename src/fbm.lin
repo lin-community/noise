@@ -9,7 +9,9 @@ const WARP_Y_SEED_XOR: U64 = 0xA5A5A5A55A5A5A5Au64
 @NoGC
 pub fun Fbm2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 	let octaves = ClampOctaves(opt.octaves)
-	if octaves == 0 { return 0.0 }
+	if octaves == 0 {
+		return 0.0
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let lac = SanitizeLacunarity(opt.lacunarity)
 	let gain = SanitizeGain(opt.gain)
@@ -32,7 +34,9 @@ pub fun Fbm2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 		i += 1
 	}
 
-	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) {
+		return 0.0
+	}
 	ClampSym(sum / maxAmp)
 }
 
@@ -40,7 +44,9 @@ pub fun Fbm2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 @NoGC
 pub fun Ridged2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 	let octaves = ClampOctaves(opt.octaves)
-	if octaves == 0 { return 0.0 }
+	if octaves == 0 {
+		return 0.0
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let lac = SanitizeLacunarity(opt.lacunarity)
 	let gain = SanitizeGain(opt.gain)
@@ -64,7 +70,9 @@ pub fun Ridged2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 		i += 1
 	}
 
-	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) {
+		return 0.0
+	}
 	ClampUnit(sum / maxAmp)
 }
 
@@ -72,7 +80,9 @@ pub fun Ridged2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 @NoGC
 pub fun Billow2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 	let octaves = ClampOctaves(opt.octaves)
-	if octaves == 0 { return 0.0 }
+	if octaves == 0 {
+		return 0.0
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let lac = SanitizeLacunarity(opt.lacunarity)
 	let gain = SanitizeGain(opt.gain)
@@ -96,7 +106,9 @@ pub fun Billow2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 		i += 1
 	}
 
-	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) { return 0.0 }
+	if maxAmp <= 0.0 || !math.IsFinite(sum) || !math.IsFinite(maxAmp) {
+		return 0.0
+	}
 	ClampSym(sum / maxAmp)
 }
 
@@ -104,7 +116,9 @@ pub fun Billow2D(x: F64, y: F64, opt: Noise2dOptions) -> F64 {
 /// `strength` displaces the sample coordinates in world units before the final FBM evaluation.
 @NoGC
 pub fun Warp2D(x: F64, y: F64, strength: F64, opt: Noise2dOptions) -> F64 {
-	if !math.IsFinite(strength) { return 0.0 }
+	if !math.IsFinite(strength) {
+		return 0.0
+	}
 	let optY = Noise2dOptions{
 		seed: opt.seed ^ WARP_Y_SEED_XOR
 		freq: opt.freq
@@ -121,7 +135,9 @@ pub fun Warp2D(x: F64, y: F64, strength: F64, opt: Noise2dOptions) -> F64 {
 /// `(x0 + col, y0 + row)` using `opt`. Safe no-op if `w <= 0`, `h <= 0`,
 /// or `dst.Len() < w * h` (overflow-checked).
 pub fun FillFbm2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
-	if !HasFillCap(dst.Len(), w, h) { return }
+	if !HasFillCap(dst.Len(), w, h) {
+		return
+	}
 	let octaves = ClampOctaves(opt.octaves)
 	if octaves == 0 {
 		var idx: I64 = 0

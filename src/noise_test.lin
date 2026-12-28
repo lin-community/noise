@@ -8,7 +8,7 @@ fun F64BitsEq(a: F64, b: F64) -> Bool {
 }
 
 fun MakeFilled(n: I64, val: F64) -> List[F64] {
-	var out = List[F64].WithCapacity(n)
+	let out = List[F64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(val)
@@ -59,7 +59,7 @@ fun WorkerFillAndChecksum(workerId: I64) -> F64 {
 // Keep --race concurrency test first per C19.
 @Test
 fun TestConcurrentFillRace(t: ^testing.Test) {
-	var expected = List[F64].New()
+	let expected = List[F64].New()
 	var w: I64 = 0
 	for w < 4 {
 		expected.Push(WorkerFillAndChecksum(w))
@@ -450,7 +450,7 @@ fun TestFillMatchesScalarAndMutListView(t: ^testing.Test) {
 	}
 
 	// Verify MutListView (SubMut) works through MutSeq[F64] without touching neighbors.
-	var padded = MakeFilled(n + 8, -99.0)
+	let padded = MakeFilled(n + 8, -99.0)
 	var view = padded.SubMut(4, 4 + n)
 	FillPerlin2D(var view, w, h, x0, y0, opt)
 	t.Assert(padded[3] == -99.0 && padded[4 + n] == -99.0)

@@ -71,8 +71,18 @@ pub fun Worley2D(x: F64, y: F64, seed: U64, mode: WorleyMode) -> F64 {
 /// Fills a row-major `w * h` destination sequence with 2D Worley noise sampled at
 /// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
 /// or `dst.Len() < w * h` (overflow-checked).
-pub fun FillWorley2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions, mode: WorleyMode) where S: MutSeq[F64] {
-	if !HasFillCap(dst.Len(), w, h) { return }
+pub fun FillWorley2D[S](
+	var dst: S,
+	w: I64,
+	h: I64,
+	x0: F64,
+	y0: F64,
+	opt: Noise2dOptions,
+	mode: WorleyMode,
+) where S: MutSeq[F64] {
+	if !HasFillCap(dst.Len(), w, h) {
+		return
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let seed = opt.seed
 	if !AreGridCoordsSafe(x0, y0, w, h, freq) {

@@ -104,6 +104,7 @@ pub fun Main() -> I64 {
 
 	let total = WIDTH * HEIGHT
 	let meanH = sumH / total as F64
-	Println("stats: min=" + minH.ToString() + " max=" + maxH.ToString() + " mean=" + meanH.ToString() + " water=" + waterTiles.ToString() + " peaks=" + peakTiles.ToString())
+	Println("stats: min=" + minH.ToString() + " max=" + maxH.ToString() + " mean=" + meanH.ToString() +
+		" water=" + waterTiles.ToString() + " peaks=" + peakTiles.ToString())
 	0
 }

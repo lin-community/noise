@@ -182,7 +182,10 @@ fun FillPerlin2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64,
 					hasCell = true
 				}
 				let baseX = ix0 as F64
-				let vFx = simd.F64x4.FromHalves(simd.F64x2.New(px0 - baseX, px1 - baseX), simd.F64x2.New(px2 - baseX, px3 - baseX))
+				let vFx = simd.F64x4.FromHalves(
+					simd.F64x2.New(px0 - baseX, px1 - baseX),
+					simd.F64x2.New(px2 - baseX, px3 - baseX),
+				)
 				let vFx1 = vFx.Sub(vOne)
 				let vFx2 = vFx.Mul(vFx)
 				let vU = vFx2.Mul(vFx).Mul(vFx.Fma(c6, cm15).Fma(vFx, c10))

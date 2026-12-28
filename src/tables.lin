@@ -22,16 +22,28 @@ pub enum WorleyMode {
 
 // `.rodata` unit-length 2D gradient table (8 evenly spaced directions).
 // Uses `const Slice` per C3 to avoid top-level `const Array` value copies in Lin 0.20.x.
-pub const GRAD2_X: Slice[F64] = [1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0, -0.70710678118654752440, 0.0, 0.70710678118654752440]
+pub const GRAD2_X: Slice[F64] = [
+	1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0, -0.70710678118654752440, 0.0,
+	0.70710678118654752440,
+]
 
-pub const GRAD2_Y: Slice[F64] = [0.0, 0.70710678118654752440, 1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0, -0.70710678118654752440]
+pub const GRAD2_Y: Slice[F64] = [
+	0.0, 0.70710678118654752440, 1.0, 0.70710678118654752440, 0.0, -0.70710678118654752440, -1.0,
+	-0.70710678118654752440,
+]
 
 // `.rodata` 3D cube-edge gradient table (16 entries: 12 unique edges + 4 balanced repeats for `& 15`).
-pub const GRAD3_X: Slice[F64] = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0]
+pub const GRAD3_X: Slice[F64] = [
+	1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0,
+]
 
-pub const GRAD3_Y: Slice[F64] = [1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+pub const GRAD3_Y: Slice[F64] = [
+	1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0,
+]
 
-pub const GRAD3_Z: Slice[F64] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 1.0, -1.0]
+pub const GRAD3_Z: Slice[F64] = [
+	0.0, 0.0, 0.0, 0.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 1.0, -1.0,
+]
 
 const COORD_LIMIT: F64 = 1000000000000000.0
 const INV_2_52: F64 = 1.0 / 4503599627370496.0
@@ -47,9 +59,9 @@ const PRIME_Z: U64 = 0xA0761D6478BD642Fu64
 @Inline
 fun Mix64(x: U64) -> U64 {
 	var h = x
-	h = (h ^ h >> 30u64) * MIX_A
-	h = (h ^ h >> 27u64) * MIX_B
-	h ^ h >> 31u64
+	h = (h ^ (h >> 30u64)) * MIX_A
+	h = (h ^ (h >> 27u64)) * MIX_B
+	h ^ (h >> 31u64)
 }
 
 /// Deterministic 2D integer lattice hash with full 64-bit seed entropy.
@@ -79,7 +91,7 @@ fun HashOffsetX(h: U64) -> F64 {
 /// Extracts the next 24-bit uniform offset in `[0.0, 1.0)`.
 @Inline
 fun HashOffsetY(h: U64) -> F64 {
-	(h >> 24u64 & 0xFFFFFFu64) as F64 * INV_2_24
+	((h >> 24u64) & 0xFFFFFFu64) as F64 * INV_2_24
 }
 
 /// Sanitizes non-finite or out-of-range coordinates to `0.0` to prevent `NaN`/`Inf` propagation and WASM traps.
@@ -121,11 +133,7 @@ fun ClampUnit(x: F64) -> F64 {
 @Inline
 fun FastFloor(x: F64) -> I64 {
 	let i = x as I64
-	if x < i as F64 {
-		i - 1
-	} else {
-		i
-	}
+	if x < i as F64 { i - 1 } else { i }
 }
 
 /// Fast trap-free round-to-nearest `I64` for pre-sanitized finite coordinates.
@@ -163,7 +171,9 @@ fun Grad3Dot(h: U64, dx: F64, dy: F64, dz: F64) -> F64 {
 /// Safe overflow-checked 2D destination capacity guard (`dstLen >= w * h`).
 @Inline
 fun HasFillCap(dstLen: I64, w: I64, h: I64) -> Bool {
-	if w <= 0 || h <= 0 || dstLen <= 0 { return false }
+	if w <= 0 || h <= 0 || dstLen <= 0 {
+		return false
+	}
 	w <= dstLen / h
 }
 
@@ -182,11 +192,7 @@ fun ClampOctaves(octaves: I64) -> I64 {
 /// Sanitizes frequency, lacunarity, and gain for fractal noise accumulation.
 @Inline
 fun SanitizeFreq(freq: F64) -> F64 {
-	if math.IsFinite(freq) {
-		freq
-	} else {
-		0.0
-	}
+	if math.IsFinite(freq) { freq } else { 0.0 }
 }
 
 @Inline

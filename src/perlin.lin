@@ -107,7 +107,9 @@ pub fun Value2D(x: F64, y: F64, seed: U64) -> F64 {
 /// `((x0 + col) * opt.freq, (y0 + row) * opt.freq)`. Safe no-op if `w <= 0`, `h <= 0`,
 /// or `dst.Len() < w * h` (overflow-checked).
 pub fun FillPerlin2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64] {
-	if !HasFillCap(dst.Len(), w, h) { return }
+	if !HasFillCap(dst.Len(), w, h) {
+		return
+	}
 	let freq = SanitizeFreq(opt.freq)
 	let seed = opt.seed
 	if !AreGridCoordsSafe(x0, y0, w, h, freq) {

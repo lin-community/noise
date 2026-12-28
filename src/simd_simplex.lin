@@ -206,7 +206,10 @@ fun FillSimplex2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64
 					lastI1 = i10
 					hasTri = true
 				}
-				let vX0 = simd.F64x4.FromHalves(simd.F64x2.New(px0 - baseX, px1 - baseX), simd.F64x2.New(px2 - baseX, px3 - baseX))
+				let vX0 = simd.F64x4.FromHalves(
+					simd.F64x2.New(px0 - baseX, px1 - baseX),
+					simd.F64x2.New(px2 - baseX, px3 - baseX),
+				)
 				let ct0 = vHalf.Sub(vX0.Mul(vX0)).Sub(vDy0Sq).Max(vZero)
 				let ct02 = ct0.Mul(ct0)
 				let n0 = ct02.Mul(ct02).Mul(vX0.Fma(vGx0, vCy0))

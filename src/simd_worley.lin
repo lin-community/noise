@@ -5,7 +5,16 @@
 
 import core.simd
 
-fun FillWorley2DScalar[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64, mode: WorleyMode) where S: MutSeq[F64] {
+fun FillWorley2DScalar[S](
+	var dst: S,
+	w: I64,
+	h: I64,
+	x0: F64,
+	y0: F64,
+	freq: F64,
+	seed: U64,
+	mode: WorleyMode,
+) where S: MutSeq[F64] {
 	var row: I64 = 0
 	for row < h {
 		let py = (y0 + row as F64) * freq
@@ -20,7 +29,16 @@ fun FillWorley2DScalar[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F6
 	}
 }
 
-fun FillWorley2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64, mode: WorleyMode) where S: MutSeq[F64] {
+fun FillWorley2DSimd128[S](
+	var dst: S,
+	w: I64,
+	h: I64,
+	x0: F64,
+	y0: F64,
+	freq: F64,
+	seed: U64,
+	mode: WorleyMode,
+) where S: MutSeq[F64] {
 	let vZero = simd.F64x2.Zero()
 	let vOne = simd.F64x2.Splat(1.0)
 	let vBig = simd.F64x2.Splat(1000000000.0)
@@ -133,7 +151,16 @@ fun FillWorley2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F
 	}
 }
 
-fun FillWorley2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64, mode: WorleyMode) where S: MutSeq[F64] {
+fun FillWorley2DAvx2[S](
+	var dst: S,
+	w: I64,
+	h: I64,
+	x0: F64,
+	y0: F64,
+	freq: F64,
+	seed: U64,
+	mode: WorleyMode,
+) where S: MutSeq[F64] {
 	let vZero = simd.F64x4.Zero()
 	let vOne = simd.F64x4.Splat(1.0)
 	let vBig = simd.F64x4.Splat(1000000000.0)
@@ -214,7 +241,10 @@ fun FillWorley2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64,
 					hasCell = true
 				}
 				let baseX = ix0 as F64
-				let vFx = simd.F64x4.FromHalves(simd.F64x2.New(px0 - baseX, px1 - baseX), simd.F64x2.New(px2 - baseX, px3 - baseX))
+				let vFx = simd.F64x4.FromHalves(
+					simd.F64x2.New(px0 - baseX, px1 - baseX),
+					simd.F64x2.New(px2 - baseX, px3 - baseX),
+				)
 				var d1 = vBig
 				var d2 = vBig
 				var k: I64 = 0

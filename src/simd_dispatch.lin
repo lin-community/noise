@@ -12,7 +12,8 @@ fun HasAvx2() -> Bool {
 
 @Inline
 fun HasSimd128() -> Bool {
-	BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd) || BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42) || BuildTarget.ARCH == .Wasm32
+	(BuildTarget.ARCH == .AArch64 && cpu.Has(.Asimd)) ||
+		(BuildTarget.ARCH == .X86_64 && cpu.Has(.Sse42)) || BuildTarget.ARCH == .Wasm32
 }
 
 @Inline
