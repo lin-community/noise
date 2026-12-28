@@ -60,7 +60,7 @@ fun FillFbm2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise
 		ampTmp *= opt.gain
 		oi += 1
 	}
-	let vMaxAmp = simd.F64x2.Splat(maxAmp)
+	let vInvMaxAmp = simd.F64x2.Splat(1.0 / maxAmp)
 	let vNegOne = simd.F64x2.Splat(-1.0)
 	let vOne = simd.F64x2.Splat(1.0)
 	let vScale = simd.F64x2.Splat(PERLIN2_SCALE)
@@ -185,7 +185,7 @@ fun FillFbm2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise
 
 			var k: I64 = 0
 			for k + 1 < stripLen {
-				let v = simd.F64x2.New(acc[k], acc[k + 1]).Div(vMaxAmp).Max(vNegOne).Min(vOne)
+				let v = simd.F64x2.New(acc[k], acc[k + 1]).Mul(vInvMaxAmp).Max(vNegOne).Min(vOne)
 				dst.Set(rowOff + colStart + k, v.x0)
 				dst.Set(rowOff + colStart + k + 1, v.x1)
 				k += 2
@@ -208,7 +208,7 @@ fun FillFbm2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dO
 		ampTmp *= opt.gain
 		oi += 1
 	}
-	let vMaxAmp = simd.F64x4.Splat(maxAmp)
+	let vInvMaxAmp = simd.F64x4.Splat(1.0 / maxAmp)
 	let vNegOne = simd.F64x4.Splat(-1.0)
 	let vOne = simd.F64x4.Splat(1.0)
 	let vScale = simd.F64x4.Splat(PERLIN2_SCALE)
@@ -350,7 +350,7 @@ fun FillFbm2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dO
 			for k + 3 < stripLen {
 				let v = simd.F64x4
 					.FromHalves(simd.F64x2.New(acc[k], acc[k + 1]), simd.F64x2.New(acc[k + 2], acc[k + 3]))
-					.Div(vMaxAmp)
+					.Mul(vInvMaxAmp)
 					.Max(vNegOne)
 					.Min(vOne)
 				dst.Set(rowOff + colStart + k, v.lo.x0)
