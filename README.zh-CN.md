@@ -1,14 +1,23 @@
 # noise
 
+[English](README.md) | 简体中文
+
 纯 Lin、零依赖、确定性的程序化噪声库，适用于游戏地形、程序化纹理与数值模拟。
 
 - **零 IO / 零时钟 / 零 FFI**：严禁导入 `std.net`、`std.fs`、`std.time` 或 `std.ffi`，天然支持 Native、`wasm32` 与 `js` 多目标编译。
 - **完整 64 位种子确定性**：全部标量与批量接口均接受 `seed: U64`，采用基于 SplitMix64 混合的晶格哈希（无周期重复、零堆分配）。
 - **`@NoGC` 热核与 `.rodata` 常量表**：全部标量噪声函数标注 `@NoGC`，梯度查表均采用 `.rodata` `const Slice`（符合 C3）。
 - **完整 2D / 3D 噪声族**：Perlin 2D/3D、无专利风险的 OpenSimplex2 风格 2D/3D（等边三角单形晶格 + BCC 双简单立方晶格）、Value 2D、Worley 细胞噪声（`F1`、`F2`、`F2MinusF1`），以及 FBM、Ridged、Billow 与 Domain Warp。
-- **零分配批量填充**：`FillPerlin2D`、`FillSimplex2D`、`FillWorley2D`、`FillFbm2D` 直接向任意 `MutSeq[F64]`（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）写入行主序场数据，并带防溢出边界检查。
+- **零分配批量填充与 SIMD 核**：`FillPerlin2D`、`FillSimplex2D`、`FillWorley2D`、`FillFbm2D` 直接向任意 `MutSeq[F64]`（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）写入行主序场数据，并带防溢出边界检查。模块化 SIMD 内核位于 `src/simd_dispatch.lin`、`src/simd_perlin.lin`、`src/simd_simplex.lin`、`src/simd_worley.lin` 与 `src/simd_fbm.lin`（`0.1.4` 将 SIMD FBM 归一化除法替换为预计算倒数乘法）。
 
-适配 [Lin](https://github.com/linlang-dev/lin) `>= 0.20.0`。
+要求 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`。
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/noise" = "0.1.4"
+```
 
 ## 快速上手
 
@@ -74,7 +83,7 @@ fun Example() {
 
 ### 批量场填充（`where S: MutSeq[F64]`）
 
-由于 Lin `0.20.x` 设计上不提供 `MutSlice[T]` 而统一使用 `trait MutSeq[T]`，批量填充接受任意可变序列（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）：
+由于 Lin 使用 `trait MutSeq[T]` 而非 `MutSlice[T]`，批量填充接受任意可变序列（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）：
 
 - `FillPerlin2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64]`
 - `FillSimplex2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64]`
@@ -90,7 +99,7 @@ fun Example() {
 
 ## 性能基线（Performance Baselines）
 
-在 `lin 0.20.2`（`aarch64-macos`、`samples=5`、`warmup=50ms`、`time=200ms`）下执行 `lin bench . --samples 5 --time 200ms` 实测：
+历史标量基线测于 `lin 0.20.2`（`aarch64-macos`、`samples=5`、`warmup=50ms`、`time=200ms`，早于 `0.1.3` 模块化 `core.simd` 内核与 `0.1.4` FBM 倒数乘法优化）：
 
 | 基准测试 | Median | +/- | Mean | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -101,14 +110,14 @@ fun Example() {
 
 说明：
 - 初次实跑定位后，在 `Perlin2D` / `Perlin3D` / `Value2D` / `Worley2D` 内外提了晶格行/角点哈希乘法，并将热循环中的 `math.Clamp`/`math.IsFinite` 替换为内联 IEEE-754 比较（`BenchPerlin2dFill512`：`122.4 ms → 70.6 ms`，`BenchWorley2dFill256`：`25.3 ms → 20.0 ms`，`BenchFbm4Octaves512`：`463.5 ms → 373.5 ms`）。
-- 当前仅使用纯标量 `core.math` / `F64`，后续可在 `Lin 0.21.0` 上引入带标量回退的 `core.simd`（`F64x4`）加速。
+- 上述 `lin 0.20.2` 历史基线早于 `core.simd` 批量内核（`src/simd_*.lin`）及 `0.1.4` 倒数乘法归一化优化。
 
 ## 已知限制（Known Limitations）
 
-- 仅提供 CPU 标量与批量采样，不包含 4D 噪声、GPU Compute Shader 与 SIMD（`core.simd`）加速。
+- 仅提供 CPU 标量与 `core.simd` 批量采样，暂不包含 4D 噪声与 GPU Compute Shader。
 - Worley 欧氏距离采用 `[0.0, 1.0]` 限幅输出，而非按 `sqrt(2)` / `sqrt(5)` 缩放。
 - 分形族（`Fbm2D`、`Ridged2D`、`Billow2D`、`Warp2D`）固定以 `Perlin2D` 作为基底噪声。
-- 因 Lin `0.20.x` 未提供 `MutSlice[T]`，批量填充接口采用 `where S: MutSeq[F64]` 替代。
+- 批量填充接口采用 `where S: MutSeq[F64]` 替代 `MutSlice[F64]`。
 
 ## 许可证
 

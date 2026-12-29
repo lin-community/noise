@@ -1,14 +1,23 @@
 # noise
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin, zero-dependency, deterministic procedural noise library for games, terrain, textures, and simulations.
 
 - **Zero IO / zero clock / zero FFI**: Never imports `std.net`, `std.fs`, `std.time`, or `std.ffi`, so it compiles cleanly across native, `wasm32`, and `js`.
 - **Full 64-bit seed determinism**: Every scalar and batch function takes `seed: U64` and uses a SplitMix64-based lattice hash (non-periodic, zero heap allocation).
 - **`@NoGC` hot kernels + `.rodata` tables**: All scalar noise functions are annotated `@NoGC`, and gradient tables use `.rodata` `const Slice` (`C3`).
 - **2D & 3D noise suite**: Perlin 2D/3D, patent-free OpenSimplex2-style 2D/3D (triangular simplex + BCC dual simple-cubic lattice), Value 2D, Worley cellular noise (`F1`, `F2`, `F2MinusF1`), plus FBM, Ridged, Billow, and Domain Warp.
-- **Zero-alloc batch fills**: `FillPerlin2D`, `FillSimplex2D`, `FillWorley2D`, and `FillFbm2D` write row-major fields directly into any `MutSeq[F64]` (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.) with overflow-checked bounds guards.
+- **Zero-alloc batch fills + SIMD kernels**: `FillPerlin2D`, `FillSimplex2D`, `FillWorley2D`, and `FillFbm2D` write row-major fields directly into any `MutSeq[F64]` (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.) with overflow-checked bounds guards. Modular SIMD kernels live in `src/simd_dispatch.lin`, `src/simd_perlin.lin`, `src/simd_simplex.lin`, `src/simd_worley.lin`, and `src/simd_fbm.lin` (`0.1.4` replaces SIMD FBM normalize division with a precomputed reciprocal multiply).
 
-Built for [Lin](https://github.com/linlang-dev/lin) `>= 0.20.0`.
+Requires [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`.
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/noise" = "0.1.4"
+```
 
 ## Quick Start
 
@@ -74,7 +83,7 @@ fun Example() {
 
 ### Batch Field Fills (`where S: MutSeq[F64]`)
 
-Because Lin `0.20.x` intentionally omits `MutSlice[T]` in favor of `trait MutSeq[T]`, batch fills accept any mutable sequence (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.):
+Because Lin uses `trait MutSeq[T]` rather than `MutSlice[T]`, batch fills accept any mutable sequence (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.):
 
 - `FillPerlin2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64]`
 - `FillSimplex2D[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, opt: Noise2dOptions) where S: MutSeq[F64]`
@@ -90,7 +99,7 @@ Because Lin `0.20.x` intentionally omits `MutSlice[T]` in favor of `trait MutSeq
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2` (`aarch64-macos`, `samples=5`, `warmup=50ms`, `time=200ms`):
+Historical scalar baseline measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2` (`aarch64-macos`, `samples=5`, `warmup=50ms`, `time=200ms`), prior to the modular `core.simd` kernels (`0.1.3`) and FBM reciprocal-multiply optimization (`0.1.4`):
 
 | Benchmark | Median | +/- | Mean | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -101,14 +110,14 @@ Measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2` (`aarch64-m
 
 Notes:
 - After initial profiling, `Perlin2D` / `Perlin3D` / `Value2D` / `Worley2D` were updated to hoist per-row/per-corner lattice hash multiplications and replace `math.Clamp`/`math.IsFinite` in hot loops with inline IEEE-754 checks (`BenchPerlin2dFill512`: `122.4 ms → 70.6 ms`, `BenchWorley2dFill256`: `25.3 ms → 20.0 ms`, `BenchFbm4Octaves512`: `463.5 ms → 373.5 ms`).
-- Batch fills currently use scalar `core.math` / `F64` without SIMD; `Lin 0.21.0` `core.simd` (`F64x4`) with runtime fallback is a natural next step.
+- That historical `lin 0.20.2` baseline predated the `core.simd` batch kernels (`src/simd_*.lin`) and `0.1.4` reciprocal-multiply FBM normalization.
 
 ## Known Limitations
 
-- CPU scalar and batch sampling only; no 4D noise, GPU compute shaders, or SIMD (`core.simd`) acceleration yet.
+- CPU scalar and `core.simd` batch sampling only; no 4D noise or GPU compute shaders yet.
 - Worley Euclidean distances are clamped to `[0.0, 1.0]` rather than scaled by `sqrt(2)` / `sqrt(5)`.
 - Fractal helpers (`Fbm2D`, `Ridged2D`, `Billow2D`, `Warp2D`) use `Perlin2D` as the fixed basis noise.
-- Batch fill APIs accept `where S: MutSeq[F64]` instead of `MutSlice[F64]` because Lin `0.20.x` does not provide `MutSlice[T]`.
+- Batch fill APIs accept `where S: MutSeq[F64]` instead of `MutSlice[F64]`.
 
 ## License
 
