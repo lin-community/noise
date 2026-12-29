@@ -1,5 +1,6 @@
 //! Runtime-dispatched `@NoGC` SIMD batch 2D Worley cellular noise kernels (`core.simd.{F64x4, F64x2}`)
-//! with exact scalar fallback.
+//! with cell-run hoisting, fully unrolled 3x3 neighbor registers, specialized `F1` single-min path,
+//! cross-arch NaN-safe clamping (`vZero.Max(vOne.Min(v))`), and exact scalar fallback.
 
 @file:NoGC
 
@@ -41,7 +42,19 @@ fun FillWorley2DSimd128[S](
 ) where S: MutSeq[F64] {
 	let vZero = simd.F64x2.Zero()
 	let vOne = simd.F64x2.Splat(1.0)
-	let vBig = simd.F64x2.Splat(1000000000.0)
+	let vStep2 = simd.F64x2.Splat(freq * 2.0)
+	let vStep4 = simd.F64x2.Splat(freq * 4.0)
+	let invAbsFreq = if freq > 0.0 {
+		1.0 / freq
+	} else if freq < 0.0 {
+		1.0 / -freq
+	} else {
+		0.0
+	}
+	let isF1 = match mode {
+		.F1 => true
+		_ => false
+	}
 
 	var row: I64 = 0
 	for row < h {
@@ -56,96 +69,197 @@ fun FillWorley2DSimd128[S](
 		let py2 = 1.0 - fy
 		let rowOff = row * w
 
-		var hasCell = false
-		var lastIx: I64 = 0
-		var vPx: Array[simd.F64x2, 9] = Array.Zero()
-		var vDy2: Array[simd.F64x2, 9] = Array.Zero()
-
 		var col: I64 = 0
-		for col + 1 < w {
-			let px0 = (x0 + col as F64) * freq
-			let px1 = (x0 + (col + 1) as F64) * freq
-			let ix0 = FastFloor(px0)
-			let ix1 = FastFloor(px1)
-			if ix0 == ix1 {
-				if !hasCell || ix0 != lastIx {
-					let hxNeg = seed ^ (ix0 - 1) as U64 * GOLDEN_64
-					let hxBase = seed ^ ix0 as U64 * GOLDEN_64
-					let hxPos = seed ^ (ix0 + 1) as U64 * GOLDEN_64
-
-					let h0 = Mix64(hxNeg ^ hy0)
-					let h1 = Mix64(hxBase ^ hy0)
-					let h2 = Mix64(hxPos ^ hy0)
-					let h3 = Mix64(hxNeg ^ hy1)
-					let h4 = Mix64(hxBase ^ hy1)
-					let h5 = Mix64(hxPos ^ hy1)
-					let h6 = Mix64(hxNeg ^ hy2)
-					let h7 = Mix64(hxBase ^ hy2)
-					let h8 = Mix64(hxPos ^ hy2)
-
-					vPx[0] = simd.F64x2.Splat(-1.0 + HashOffsetX(h0))
-					vPx[1] = simd.F64x2.Splat(HashOffsetX(h1))
-					vPx[2] = simd.F64x2.Splat(1.0 + HashOffsetX(h2))
-					vPx[3] = simd.F64x2.Splat(-1.0 + HashOffsetX(h3))
-					vPx[4] = simd.F64x2.Splat(HashOffsetX(h4))
-					vPx[5] = simd.F64x2.Splat(1.0 + HashOffsetX(h5))
-					vPx[6] = simd.F64x2.Splat(-1.0 + HashOffsetX(h6))
-					vPx[7] = simd.F64x2.Splat(HashOffsetX(h7))
-					vPx[8] = simd.F64x2.Splat(1.0 + HashOffsetX(h8))
-
-					let d0 = py0 + HashOffsetY(h0)
-					let d1 = py0 + HashOffsetY(h1)
-					let d2 = py0 + HashOffsetY(h2)
-					let d3 = py1 + HashOffsetY(h3)
-					let d4 = py1 + HashOffsetY(h4)
-					let d5 = py1 + HashOffsetY(h5)
-					let d6 = py2 + HashOffsetY(h6)
-					let d7 = py2 + HashOffsetY(h7)
-					let d8 = py2 + HashOffsetY(h8)
-
-					vDy2[0] = simd.F64x2.Splat(d0 * d0)
-					vDy2[1] = simd.F64x2.Splat(d1 * d1)
-					vDy2[2] = simd.F64x2.Splat(d2 * d2)
-					vDy2[3] = simd.F64x2.Splat(d3 * d3)
-					vDy2[4] = simd.F64x2.Splat(d4 * d4)
-					vDy2[5] = simd.F64x2.Splat(d5 * d5)
-					vDy2[6] = simd.F64x2.Splat(d6 * d6)
-					vDy2[7] = simd.F64x2.Splat(d7 * d7)
-					vDy2[8] = simd.F64x2.Splat(d8 * d8)
-
-					lastIx = ix0
-					hasCell = true
-				}
-				let baseX = ix0 as F64
-				let vFx = simd.F64x2.New(px0 - baseX, px1 - baseX)
-				var d1 = vBig
-				var d2 = vBig
-				var k: I64 = 0
-				for k < 9 {
-					let dx = vPx[k].Sub(vFx)
-					let dist = dx.Fma(dx, vDy2[k])
-					let newD1 = d1.Min(dist)
-					let candD2 = d1.Max(dist)
-					d2 = d2.Min(candD2)
-					d1 = newD1
-					k += 1
-				}
-				let out = match mode {
-					.F1 => d1.Sqrt().Max(vZero).Min(vOne)
-					.F2 => d2.Sqrt().Max(vZero).Min(vOne)
-					.F2MinusF1 => d2.Sqrt().Sub(d1.Sqrt()).Max(vZero).Min(vOne)
-				}
-				dst.Set(rowOff + col, out.x0)
-				dst.Set(rowOff + col + 1, out.x1)
-			} else {
-				dst.Set(rowOff + col, Worley2D(px0, py, seed, mode))
-				dst.Set(rowOff + col + 1, Worley2D(px1, py, seed, mode))
+		for col < w {
+			let pxStart = (x0 + col as F64) * freq
+			let ix = FastFloor(pxStart)
+			let runEnd = CellRunEnd(x0, col, w, freq, invAbsFreq, ix)
+			if runEnd - col < 2 {
+				dst.Set(rowOff + col, Worley2D(pxStart, py, seed, mode))
+				col += 1
+				continue
 			}
-			col += 2
-		}
-		if col < w {
-			let px = (x0 + col as F64) * freq
-			dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
+
+			let hxNeg = seed ^ (ix - 1) as U64 * GOLDEN_64
+			let hxBase = seed ^ ix as U64 * GOLDEN_64
+			let hxPos = seed ^ (ix + 1) as U64 * GOLDEN_64
+
+			let h0 = Mix64(hxNeg ^ hy0)
+			let h1 = Mix64(hxBase ^ hy0)
+			let h2 = Mix64(hxPos ^ hy0)
+			let h3 = Mix64(hxNeg ^ hy1)
+			let h4 = Mix64(hxBase ^ hy1)
+			let h5 = Mix64(hxPos ^ hy1)
+			let h6 = Mix64(hxNeg ^ hy2)
+			let h7 = Mix64(hxBase ^ hy2)
+			let h8 = Mix64(hxPos ^ hy2)
+
+			let p0 = simd.F64x2.Splat(-1.0 + HashOffsetX(h0))
+			let p1 = simd.F64x2.Splat(HashOffsetX(h1))
+			let p2 = simd.F64x2.Splat(1.0 + HashOffsetX(h2))
+			let p3 = simd.F64x2.Splat(-1.0 + HashOffsetX(h3))
+			let p4 = simd.F64x2.Splat(HashOffsetX(h4))
+			let p5 = simd.F64x2.Splat(1.0 + HashOffsetX(h5))
+			let p6 = simd.F64x2.Splat(-1.0 + HashOffsetX(h6))
+			let p7 = simd.F64x2.Splat(HashOffsetX(h7))
+			let p8 = simd.F64x2.Splat(1.0 + HashOffsetX(h8))
+
+			let dy0 = py0 + HashOffsetY(h0)
+			let dy1 = py0 + HashOffsetY(h1)
+			let dy2 = py0 + HashOffsetY(h2)
+			let dy3 = py1 + HashOffsetY(h3)
+			let dy4 = py1 + HashOffsetY(h4)
+			let dy5 = py1 + HashOffsetY(h5)
+			let dy6 = py2 + HashOffsetY(h6)
+			let dy7 = py2 + HashOffsetY(h7)
+			let dy8 = py2 + HashOffsetY(h8)
+
+			let q0 = simd.F64x2.Splat(dy0 * dy0)
+			let q1 = simd.F64x2.Splat(dy1 * dy1)
+			let q2 = simd.F64x2.Splat(dy2 * dy2)
+			let q3 = simd.F64x2.Splat(dy3 * dy3)
+			let q4 = simd.F64x2.Splat(dy4 * dy4)
+			let q5 = simd.F64x2.Splat(dy5 * dy5)
+			let q6 = simd.F64x2.Splat(dy6 * dy6)
+			let q7 = simd.F64x2.Splat(dy7 * dy7)
+			let q8 = simd.F64x2.Splat(dy8 * dy8)
+
+			let baseX = ix as F64
+			var vFx0 = simd.F64x2.New(pxStart - baseX, (x0 + (col + 1) as F64) * freq - baseX)
+			var vFx1 = vFx0.Add(vStep2)
+
+			if isF1 {
+				for col + 3 < runEnd {
+					let x0a = p0.Sub(vFx0)
+					let x0b = p0.Sub(vFx1)
+					var d1a = x0a.Fma(x0a, q0)
+					var d1b = x0b.Fma(x0b, q0)
+					let x1a = p1.Sub(vFx0)
+					let x1b = p1.Sub(vFx1)
+					d1a = d1a.Min(x1a.Fma(x1a, q1))
+					d1b = d1b.Min(x1b.Fma(x1b, q1))
+					let x2a = p2.Sub(vFx0)
+					let x2b = p2.Sub(vFx1)
+					d1a = d1a.Min(x2a.Fma(x2a, q2))
+					d1b = d1b.Min(x2b.Fma(x2b, q2))
+					let x3a = p3.Sub(vFx0)
+					let x3b = p3.Sub(vFx1)
+					d1a = d1a.Min(x3a.Fma(x3a, q3))
+					d1b = d1b.Min(x3b.Fma(x3b, q3))
+					let x4a = p4.Sub(vFx0)
+					let x4b = p4.Sub(vFx1)
+					d1a = d1a.Min(x4a.Fma(x4a, q4))
+					d1b = d1b.Min(x4b.Fma(x4b, q4))
+					let x5a = p5.Sub(vFx0)
+					let x5b = p5.Sub(vFx1)
+					d1a = d1a.Min(x5a.Fma(x5a, q5))
+					d1b = d1b.Min(x5b.Fma(x5b, q5))
+					let x6a = p6.Sub(vFx0)
+					let x6b = p6.Sub(vFx1)
+					d1a = d1a.Min(x6a.Fma(x6a, q6))
+					d1b = d1b.Min(x6b.Fma(x6b, q6))
+					let x7a = p7.Sub(vFx0)
+					let x7b = p7.Sub(vFx1)
+					d1a = d1a.Min(x7a.Fma(x7a, q7))
+					d1b = d1b.Min(x7b.Fma(x7b, q7))
+					let x8a = p8.Sub(vFx0)
+					let x8b = p8.Sub(vFx1)
+					d1a = d1a.Min(x8a.Fma(x8a, q8))
+					d1b = d1b.Min(x8b.Fma(x8b, q8))
+					let outA = vZero.Max(vOne.Min(d1a.Sqrt()))
+					let outB = vZero.Max(vOne.Min(d1b.Sqrt()))
+					dst.Set(rowOff + col, outA.x0)
+					dst.Set(rowOff + col + 1, outA.x1)
+					dst.Set(rowOff + col + 2, outB.x0)
+					dst.Set(rowOff + col + 3, outB.x1)
+					vFx0 = vFx0.Add(vStep4)
+					vFx1 = vFx1.Add(vStep4)
+					col += 4
+				}
+				for col + 1 < runEnd {
+					let x0a = p0.Sub(vFx0)
+					var d1a = x0a.Fma(x0a, q0)
+					let x1a = p1.Sub(vFx0)
+					d1a = d1a.Min(x1a.Fma(x1a, q1))
+					let x2a = p2.Sub(vFx0)
+					d1a = d1a.Min(x2a.Fma(x2a, q2))
+					let x3a = p3.Sub(vFx0)
+					d1a = d1a.Min(x3a.Fma(x3a, q3))
+					let x4a = p4.Sub(vFx0)
+					d1a = d1a.Min(x4a.Fma(x4a, q4))
+					let x5a = p5.Sub(vFx0)
+					d1a = d1a.Min(x5a.Fma(x5a, q5))
+					let x6a = p6.Sub(vFx0)
+					d1a = d1a.Min(x6a.Fma(x6a, q6))
+					let x7a = p7.Sub(vFx0)
+					d1a = d1a.Min(x7a.Fma(x7a, q7))
+					let x8a = p8.Sub(vFx0)
+					d1a = d1a.Min(x8a.Fma(x8a, q8))
+					let outA = vZero.Max(vOne.Min(d1a.Sqrt()))
+					dst.Set(rowOff + col, outA.x0)
+					dst.Set(rowOff + col + 1, outA.x1)
+					vFx0 = vFx0.Add(vStep2)
+					col += 2
+				}
+			} else {
+				for col + 1 < runEnd {
+					let x0a = p0.Sub(vFx0)
+					let x1a = p1.Sub(vFx0)
+					let t0 = x0a.Fma(x0a, q0)
+					let t1 = x1a.Fma(x1a, q1)
+					var d1 = t0.Min(t1)
+					var d2 = t0.Max(t1)
+
+					let x2a = p2.Sub(vFx0)
+					let t2 = x2a.Fma(x2a, q2)
+					d2 = d2.Min(d1.Max(t2))
+					d1 = d1.Min(t2)
+
+					let x3a = p3.Sub(vFx0)
+					let t3 = x3a.Fma(x3a, q3)
+					d2 = d2.Min(d1.Max(t3))
+					d1 = d1.Min(t3)
+
+					let x4a = p4.Sub(vFx0)
+					let t4 = x4a.Fma(x4a, q4)
+					d2 = d2.Min(d1.Max(t4))
+					d1 = d1.Min(t4)
+
+					let x5a = p5.Sub(vFx0)
+					let t5 = x5a.Fma(x5a, q5)
+					d2 = d2.Min(d1.Max(t5))
+					d1 = d1.Min(t5)
+
+					let x6a = p6.Sub(vFx0)
+					let t6 = x6a.Fma(x6a, q6)
+					d2 = d2.Min(d1.Max(t6))
+					d1 = d1.Min(t6)
+
+					let x7a = p7.Sub(vFx0)
+					let t7 = x7a.Fma(x7a, q7)
+					d2 = d2.Min(d1.Max(t7))
+					d1 = d1.Min(t7)
+
+					let x8a = p8.Sub(vFx0)
+					let t8 = x8a.Fma(x8a, q8)
+					d2 = d2.Min(d1.Max(t8))
+					d1 = d1.Min(t8)
+
+					let out = match mode {
+						.F2 => vZero.Max(vOne.Min(d2.Sqrt()))
+						_ => vZero.Max(vOne.Min(d2.Sqrt().Sub(d1.Sqrt())))
+					}
+					dst.Set(rowOff + col, out.x0)
+					dst.Set(rowOff + col + 1, out.x1)
+					vFx0 = vFx0.Add(vStep2)
+					col += 2
+				}
+			}
+			if col < runEnd {
+				let px = (x0 + col as F64) * freq
+				dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
+				col += 1
+			}
 		}
 		row += 1
 	}
@@ -163,7 +277,18 @@ fun FillWorley2DAvx2[S](
 ) where S: MutSeq[F64] {
 	let vZero = simd.F64x4.Zero()
 	let vOne = simd.F64x4.Splat(1.0)
-	let vBig = simd.F64x4.Splat(1000000000.0)
+	let vStep4 = simd.F64x4.Splat(freq * 4.0)
+	let invAbsFreq = if freq > 0.0 {
+		1.0 / freq
+	} else if freq < 0.0 {
+		1.0 / -freq
+	} else {
+		0.0
+	}
+	let isF1 = match mode {
+		.F1 => true
+		_ => false
+	}
 
 	var row: I64 = 0
 	for row < h {
@@ -178,108 +303,142 @@ fun FillWorley2DAvx2[S](
 		let py2 = 1.0 - fy
 		let rowOff = row * w
 
-		var hasCell = false
-		var lastIx: I64 = 0
-		var vPx: Array[simd.F64x4, 9] = Array.Zero()
-		var vDy2: Array[simd.F64x4, 9] = Array.Zero()
-
 		var col: I64 = 0
-		for col + 3 < w {
-			let px0 = (x0 + col as F64) * freq
-			let px3 = (x0 + (col + 3) as F64) * freq
-			let ix0 = FastFloor(px0)
-			let ix3 = FastFloor(px3)
-			if ix0 == ix3 {
-				let px1 = (x0 + (col + 1) as F64) * freq
-				let px2 = (x0 + (col + 2) as F64) * freq
-				if !hasCell || ix0 != lastIx {
-					let hxNeg = seed ^ (ix0 - 1) as U64 * GOLDEN_64
-					let hxBase = seed ^ ix0 as U64 * GOLDEN_64
-					let hxPos = seed ^ (ix0 + 1) as U64 * GOLDEN_64
-
-					let h0 = Mix64(hxNeg ^ hy0)
-					let h1 = Mix64(hxBase ^ hy0)
-					let h2 = Mix64(hxPos ^ hy0)
-					let h3 = Mix64(hxNeg ^ hy1)
-					let h4 = Mix64(hxBase ^ hy1)
-					let h5 = Mix64(hxPos ^ hy1)
-					let h6 = Mix64(hxNeg ^ hy2)
-					let h7 = Mix64(hxBase ^ hy2)
-					let h8 = Mix64(hxPos ^ hy2)
-
-					vPx[0] = simd.F64x4.Splat(-1.0 + HashOffsetX(h0))
-					vPx[1] = simd.F64x4.Splat(HashOffsetX(h1))
-					vPx[2] = simd.F64x4.Splat(1.0 + HashOffsetX(h2))
-					vPx[3] = simd.F64x4.Splat(-1.0 + HashOffsetX(h3))
-					vPx[4] = simd.F64x4.Splat(HashOffsetX(h4))
-					vPx[5] = simd.F64x4.Splat(1.0 + HashOffsetX(h5))
-					vPx[6] = simd.F64x4.Splat(-1.0 + HashOffsetX(h6))
-					vPx[7] = simd.F64x4.Splat(HashOffsetX(h7))
-					vPx[8] = simd.F64x4.Splat(1.0 + HashOffsetX(h8))
-
-					let d0 = py0 + HashOffsetY(h0)
-					let d1 = py0 + HashOffsetY(h1)
-					let d2 = py0 + HashOffsetY(h2)
-					let d3 = py1 + HashOffsetY(h3)
-					let d4 = py1 + HashOffsetY(h4)
-					let d5 = py1 + HashOffsetY(h5)
-					let d6 = py2 + HashOffsetY(h6)
-					let d7 = py2 + HashOffsetY(h7)
-					let d8 = py2 + HashOffsetY(h8)
-
-					vDy2[0] = simd.F64x4.Splat(d0 * d0)
-					vDy2[1] = simd.F64x4.Splat(d1 * d1)
-					vDy2[2] = simd.F64x4.Splat(d2 * d2)
-					vDy2[3] = simd.F64x4.Splat(d3 * d3)
-					vDy2[4] = simd.F64x4.Splat(d4 * d4)
-					vDy2[5] = simd.F64x4.Splat(d5 * d5)
-					vDy2[6] = simd.F64x4.Splat(d6 * d6)
-					vDy2[7] = simd.F64x4.Splat(d7 * d7)
-					vDy2[8] = simd.F64x4.Splat(d8 * d8)
-
-					lastIx = ix0
-					hasCell = true
-				}
-				let baseX = ix0 as F64
-				let vFx = simd.F64x4.FromHalves(
-					simd.F64x2.New(px0 - baseX, px1 - baseX),
-					simd.F64x2.New(px2 - baseX, px3 - baseX),
-				)
-				var d1 = vBig
-				var d2 = vBig
-				var k: I64 = 0
-				for k < 9 {
-					let dx = vPx[k].Sub(vFx)
-					let dist = dx.Fma(dx, vDy2[k])
-					let newD1 = d1.Min(dist)
-					let candD2 = d1.Max(dist)
-					d2 = d2.Min(candD2)
-					d1 = newD1
-					k += 1
-				}
-				let out = match mode {
-					.F1 => d1.Sqrt().Max(vZero).Min(vOne)
-					.F2 => d2.Sqrt().Max(vZero).Min(vOne)
-					.F2MinusF1 => d2.Sqrt().Sub(d1.Sqrt()).Max(vZero).Min(vOne)
-				}
-				dst.Set(rowOff + col, out.lo.x0)
-				dst.Set(rowOff + col + 1, out.lo.x1)
-				dst.Set(rowOff + col + 2, out.hi.x0)
-				dst.Set(rowOff + col + 3, out.hi.x1)
-			} else {
-				var k: I64 = 0
-				for k < 4 {
-					let px = (x0 + (col + k) as F64) * freq
-					dst.Set(rowOff + col + k, Worley2D(px, py, seed, mode))
-					k += 1
-				}
-			}
-			col += 4
-		}
 		for col < w {
-			let px = (x0 + col as F64) * freq
-			dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
-			col += 1
+			let pxStart = (x0 + col as F64) * freq
+			let ix = FastFloor(pxStart)
+			let runEnd = CellRunEnd(x0, col, w, freq, invAbsFreq, ix)
+			if runEnd - col < 4 {
+				for col < runEnd {
+					let px = (x0 + col as F64) * freq
+					dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
+					col += 1
+				}
+				continue
+			}
+
+			let hxNeg = seed ^ (ix - 1) as U64 * GOLDEN_64
+			let hxBase = seed ^ ix as U64 * GOLDEN_64
+			let hxPos = seed ^ (ix + 1) as U64 * GOLDEN_64
+
+			let h0 = Mix64(hxNeg ^ hy0)
+			let h1 = Mix64(hxBase ^ hy0)
+			let h2 = Mix64(hxPos ^ hy0)
+			let h3 = Mix64(hxNeg ^ hy1)
+			let h4 = Mix64(hxBase ^ hy1)
+			let h5 = Mix64(hxPos ^ hy1)
+			let h6 = Mix64(hxNeg ^ hy2)
+			let h7 = Mix64(hxBase ^ hy2)
+			let h8 = Mix64(hxPos ^ hy2)
+
+			let p0 = simd.F64x4.Splat(-1.0 + HashOffsetX(h0))
+			let p1 = simd.F64x4.Splat(HashOffsetX(h1))
+			let p2 = simd.F64x4.Splat(1.0 + HashOffsetX(h2))
+			let p3 = simd.F64x4.Splat(-1.0 + HashOffsetX(h3))
+			let p4 = simd.F64x4.Splat(HashOffsetX(h4))
+			let p5 = simd.F64x4.Splat(1.0 + HashOffsetX(h5))
+			let p6 = simd.F64x4.Splat(-1.0 + HashOffsetX(h6))
+			let p7 = simd.F64x4.Splat(HashOffsetX(h7))
+			let p8 = simd.F64x4.Splat(1.0 + HashOffsetX(h8))
+
+			let dy0 = py0 + HashOffsetY(h0)
+			let dy1 = py0 + HashOffsetY(h1)
+			let dy2 = py0 + HashOffsetY(h2)
+			let dy3 = py1 + HashOffsetY(h3)
+			let dy4 = py1 + HashOffsetY(h4)
+			let dy5 = py1 + HashOffsetY(h5)
+			let dy6 = py2 + HashOffsetY(h6)
+			let dy7 = py2 + HashOffsetY(h7)
+			let dy8 = py2 + HashOffsetY(h8)
+
+			let q0 = simd.F64x4.Splat(dy0 * dy0)
+			let q1 = simd.F64x4.Splat(dy1 * dy1)
+			let q2 = simd.F64x4.Splat(dy2 * dy2)
+			let q3 = simd.F64x4.Splat(dy3 * dy3)
+			let q4 = simd.F64x4.Splat(dy4 * dy4)
+			let q5 = simd.F64x4.Splat(dy5 * dy5)
+			let q6 = simd.F64x4.Splat(dy6 * dy6)
+			let q7 = simd.F64x4.Splat(dy7 * dy7)
+			let q8 = simd.F64x4.Splat(dy8 * dy8)
+
+			let baseX = ix as F64
+			var vFx = simd.F64x4.FromHalves(
+				simd.F64x2.New(pxStart - baseX, (x0 + (col + 1) as F64) * freq - baseX),
+				simd.F64x2.New((x0 + (col + 2) as F64) * freq - baseX, (x0 + (col + 3) as F64) * freq - baseX),
+			)
+			for col + 3 < runEnd {
+				let x0a = p0.Sub(vFx)
+				let x1a = p1.Sub(vFx)
+				let t0 = x0a.Fma(x0a, q0)
+				let t1 = x1a.Fma(x1a, q1)
+				var d1 = t0.Min(t1)
+				if isF1 {
+					let x2a = p2.Sub(vFx)
+					d1 = d1.Min(x2a.Fma(x2a, q2))
+					let x3a = p3.Sub(vFx)
+					d1 = d1.Min(x3a.Fma(x3a, q3))
+					let x4a = p4.Sub(vFx)
+					d1 = d1.Min(x4a.Fma(x4a, q4))
+					let x5a = p5.Sub(vFx)
+					d1 = d1.Min(x5a.Fma(x5a, q5))
+					let x6a = p6.Sub(vFx)
+					d1 = d1.Min(x6a.Fma(x6a, q6))
+					let x7a = p7.Sub(vFx)
+					d1 = d1.Min(x7a.Fma(x7a, q7))
+					let x8a = p8.Sub(vFx)
+					d1 = d1.Min(x8a.Fma(x8a, q8))
+					let out = vZero.Max(vOne.Min(d1.Sqrt()))
+					dst.Set(rowOff + col, out.lo.x0)
+					dst.Set(rowOff + col + 1, out.lo.x1)
+					dst.Set(rowOff + col + 2, out.hi.x0)
+					dst.Set(rowOff + col + 3, out.hi.x1)
+				} else {
+					var d2 = t0.Max(t1)
+					let x2a = p2.Sub(vFx)
+					let t2 = x2a.Fma(x2a, q2)
+					d2 = d2.Min(d1.Max(t2))
+					d1 = d1.Min(t2)
+					let x3a = p3.Sub(vFx)
+					let t3 = x3a.Fma(x3a, q3)
+					d2 = d2.Min(d1.Max(t3))
+					d1 = d1.Min(t3)
+					let x4a = p4.Sub(vFx)
+					let t4 = x4a.Fma(x4a, q4)
+					d2 = d2.Min(d1.Max(t4))
+					d1 = d1.Min(t4)
+					let x5a = p5.Sub(vFx)
+					let t5 = x5a.Fma(x5a, q5)
+					d2 = d2.Min(d1.Max(t5))
+					d1 = d1.Min(t5)
+					let x6a = p6.Sub(vFx)
+					let t6 = x6a.Fma(x6a, q6)
+					d2 = d2.Min(d1.Max(t6))
+					d1 = d1.Min(t6)
+					let x7a = p7.Sub(vFx)
+					let t7 = x7a.Fma(x7a, q7)
+					d2 = d2.Min(d1.Max(t7))
+					d1 = d1.Min(t7)
+					let x8a = p8.Sub(vFx)
+					let t8 = x8a.Fma(x8a, q8)
+					d2 = d2.Min(d1.Max(t8))
+					d1 = d1.Min(t8)
+					let out = match mode {
+						.F2 => vZero.Max(vOne.Min(d2.Sqrt()))
+						_ => vZero.Max(vOne.Min(d2.Sqrt().Sub(d1.Sqrt())))
+					}
+					dst.Set(rowOff + col, out.lo.x0)
+					dst.Set(rowOff + col + 1, out.lo.x1)
+					dst.Set(rowOff + col + 2, out.hi.x0)
+					dst.Set(rowOff + col + 3, out.hi.x1)
+				}
+				vFx = vFx.Add(vStep4)
+				col += 4
+			}
+			for col < runEnd {
+				let px = (x0 + col as F64) * freq
+				dst.Set(rowOff + col, Worley2D(px, py, seed, mode))
+				col += 1
+			}
 		}
 		row += 1
 	}

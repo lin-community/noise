@@ -8,15 +8,15 @@
 - **完整 64 位种子确定性**：全部标量与批量接口均接受 `seed: U64`，采用基于 SplitMix64 混合的晶格哈希（无周期重复、零堆分配）。
 - **`@NoGC` 热核与 `.rodata` 常量表**：全部标量噪声函数标注 `@NoGC`，梯度查表均采用 `.rodata` `const Slice`（符合 C3）。
 - **完整 2D / 3D 噪声族**：Perlin 2D/3D、无专利风险的 OpenSimplex2 风格 2D/3D（等边三角单形晶格 + BCC 双简单立方晶格）、Value 2D、Worley 细胞噪声（`F1`、`F2`、`F2MinusF1`），以及 FBM、Ridged、Billow 与 Domain Warp。
-- **零分配批量填充与 SIMD 核**：`FillPerlin2D`、`FillSimplex2D`、`FillWorley2D`、`FillFbm2D` 直接向任意 `MutSeq[F64]`（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）写入行主序场数据，并带防溢出边界检查。模块化 SIMD 内核位于 `src/simd_dispatch.lin`、`src/simd_perlin.lin`、`src/simd_simplex.lin`、`src/simd_worley.lin` 与 `src/simd_fbm.lin`（`0.1.4` 将 SIMD FBM 归一化除法替换为预计算倒数乘法）。
+- **零分配批量填充与 SIMD 核**：`FillPerlin2D`、`FillSimplex2D`、`FillWorley2D`、`FillFbm2D` 直接向任意 `MutSeq[F64]`（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）写入行主序场数据，并带防溢出边界检查且全程零 `unsafe`。模块化 `core.simd`（`F64x2` / `F64x4`）内核位于 `src/simd_*.lin`（`0.1.6` 新增无除法单元游程与凸三角游程外提、代数折叠 2D Perlin 水平斜率、展开的 Worley `F1` 快速路径以及末倍频融合归一化）。
 
-要求 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`。
+要求 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0-rc.1`。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/noise" = "0.1.4"
+"lin-community/noise" = "0.1.6"
 ```
 
 ## 快速上手
@@ -99,18 +99,17 @@ fun Example() {
 
 ## 性能基线（Performance Baselines）
 
-历史标量基线测于 `lin 0.20.2`（`aarch64-macos`、`samples=5`、`warmup=50ms`、`time=200ms`，早于 `0.1.3` 模块化 `core.simd` 内核与 `0.1.4` FBM 倒数乘法优化）：
+Apple M6（`arm64`，`Lin 0.22.0-rc.1 --opt speed`，100% 纯 Lin、零 `unsafe`、零堆分配）：
 
-| 基准测试 | Median | +/- | Mean | Throughput | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchPerlin2dFill512` | 70.6 ms | 15.8% | 70.1 ms | 28.3 MB/s | 0 B | 0 |
-| `BenchSimplex2dFill512` | 75.5 ms | 18.5% | 80.2 ms | 26.5 MB/s | 0 B | 0 |
-| `BenchWorley2dFill256` | 20.0 ms | 40.0% | 24.4 ms | 25.1 MB/s | 0 B | 0 |
-| `BenchFbm4Octaves512` | 373.5 ms | 15.1% | 355.2 ms | 5.4 MB/s | 0 B | 0 |
+| 场景（`freq = 0.02`） | v0.1.5 | v0.1.6 | 加速比 | 吞吐 | 参考（`clang -O3` C） |
+| :--- | ---: | ---: | :---: | :---: | ---: |
+| `FillWorley2D`（`F1`，256×256） | `1539.1 us` | **`261.0 us`** | **5.90×** | `2.01 GB/s` | — |
+| `FillPerlin2D`（512×512） | `3269.4 us` | **`980.6 us`** | **3.33×** | `2.14 GB/s` | `700.4 us` |
+| `FillSimplex2D`（512×512） | `9672.6 us` | **`3140.8 us`** | **3.08×** | `668 MB/s` | — |
+| `FillWorley2D`（`F2MinusF1`，256×256） | `1414.9 us` | **`551.2 us`** | **2.57×** | `951 MB/s` | — |
+| `FillFbm2D`（4 倍频，512×512） | `23828.8 us` | **`10182.5 us`** | **2.34×** | `206 MB/s` | — |
 
-说明：
-- 初次实跑定位后，在 `Perlin2D` / `Perlin3D` / `Value2D` / `Worley2D` 内外提了晶格行/角点哈希乘法，并将热循环中的 `math.Clamp`/`math.IsFinite` 替换为内联 IEEE-754 比较（`BenchPerlin2dFill512`：`122.4 ms → 70.6 ms`，`BenchWorley2dFill256`：`25.3 ms → 20.0 ms`，`BenchFbm4Octaves512`：`463.5 ms → 373.5 ms`）。
-- 上述 `lin 0.20.2` 历史基线早于 `core.simd` 批量内核（`src/simd_*.lin`）及 `0.1.4` 倒数乘法归一化优化。
+所有批量填充均以 `0 B / 0 allocs/op` 直接写入调用方 `MutSeq[F64]`，并在正、零、负频率下与标量参考误差严格小于 `1e-12`。
 
 ## 已知限制（Known Limitations）
 

@@ -8,7 +8,7 @@ const WIDTH: I64 = 48
 const HEIGHT: I64 = 20
 
 fun AllocField(n: I64) -> List[F64] {
-	var buf = List[F64].WithCapacity(n)
+	let buf = List[F64].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		buf.Push(0.0)

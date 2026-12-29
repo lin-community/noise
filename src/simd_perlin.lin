@@ -1,5 +1,6 @@
 //! Runtime-dispatched `@NoGC` SIMD batch 2D Perlin noise kernels (`core.simd.{F64x4, F64x2}`)
-//! with exact scalar fallback.
+//! with cell-run hoisting, algebraically collapsed 2D bilinear blend (`v` folded into x-slopes),
+//! and exact scalar fallback.
 
 @file:NoGC
 
@@ -24,6 +25,40 @@ fun Perlin2DRowSample(px: F64, fy: F64, v: F64, hy0: U64, hy1: U64, seed: U64) -
 	ClampSym(LerpF64(nx0, nx1, v) * PERLIN2_SCALE)
 }
 
+/// Computes the exclusive upper column index `runEnd <= w` of the contiguous run starting at `col`
+/// where every `k in [col, runEnd)` has `FastFloor((x0 + k) * freq) == ix`.
+/// `invAbsFreq` must equal `1.0 / abs(freq)` when `freq != 0.0`.
+@Inline
+fun CellRunEnd(x0: F64, col: I64, w: I64, freq: F64, invAbsFreq: F64, ix: I64) -> I64 {
+	if freq == 0.0 {
+		return w
+	}
+	let px = (x0 + col as F64) * freq
+	let rem = if freq > 0.0 {
+		((ix + 1) as F64 - px) * invAbsFreq
+	} else {
+		(px - ix as F64) * invAbsFreq + 1.0
+	}
+	let maxSpan = (w - col) as F64
+	var runEnd = if rem >= maxSpan {
+		w
+	} else if rem < 1.0 {
+		col + 1
+	} else {
+		col + rem as I64
+	}
+	if runEnd > w {
+		runEnd = w
+	}
+	for runEnd > col && FastFloor((x0 + (runEnd - 1) as F64) * freq) != ix {
+		runEnd -= 1
+	}
+	for runEnd < w && FastFloor((x0 + runEnd as F64) * freq) == ix {
+		runEnd += 1
+	}
+	runEnd
+}
+
 fun FillPerlin2DScalar[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64) where S: MutSeq[F64] {
 	var row: I64 = 0
 	for row < h {
@@ -42,10 +77,18 @@ fun FillPerlin2DScalar[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F6
 fun FillPerlin2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64) where S: MutSeq[F64] {
 	let vOne = simd.F64x2.Splat(1.0)
 	let vNegOne = simd.F64x2.Splat(-1.0)
-	let vScale = simd.F64x2.Splat(PERLIN2_SCALE)
 	let c6 = simd.F64x2.Splat(6.0)
 	let cm15 = simd.F64x2.Splat(-15.0)
 	let c10 = simd.F64x2.Splat(10.0)
+	let vStep2 = simd.F64x2.Splat(freq * 2.0)
+	let vStep4 = simd.F64x2.Splat(freq * 4.0)
+	let invAbsFreq = if freq > 0.0 {
+		1.0 / freq
+	} else if freq < 0.0 {
+		1.0 / -freq
+	} else {
+		0.0
+	}
 
 	var row: I64 = 0
 	for row < h {
@@ -54,70 +97,78 @@ fun FillPerlin2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F
 		let fy = py - iy as F64
 		let fy1 = fy - 1.0
 		let v = Fade(fy)
-		let vV = simd.F64x2.Splat(v)
 		let hy0 = iy as U64 * PRIME_Y
 		let hy1 = (iy + 1) as U64 * PRIME_Y
 		let rowOff = row * w
 
-		var hasCell = false
-		var lastIx: I64 = 0
-		var vGx00 = simd.F64x2.Zero()
-		var vC00 = simd.F64x2.Zero()
-		var vGx10 = simd.F64x2.Zero()
-		var vC10 = simd.F64x2.Zero()
-		var vGx01 = simd.F64x2.Zero()
-		var vC01 = simd.F64x2.Zero()
-		var vGx11 = simd.F64x2.Zero()
-		var vC11 = simd.F64x2.Zero()
-
 		var col: I64 = 0
-		for col + 1 < w {
-			let px0 = (x0 + col as F64) * freq
-			let px1 = (x0 + (col + 1) as F64) * freq
-			let ix0 = FastFloor(px0)
-			let ix1 = FastFloor(px1)
-			if ix0 == ix1 {
-				if !hasCell || ix0 != lastIx {
-					let hx0 = seed ^ ix0 as U64 * GOLDEN_64
-					let hx1 = seed ^ (ix0 + 1) as U64 * GOLDEN_64
-					let i00 = (Mix64(hx0 ^ hy0) & 7u64) as I64
-					let i10 = (Mix64(hx1 ^ hy0) & 7u64) as I64
-					let i01 = (Mix64(hx0 ^ hy1) & 7u64) as I64
-					let i11 = (Mix64(hx1 ^ hy1) & 7u64) as I64
-					vGx00 = simd.F64x2.Splat(GRAD2_X[i00])
-					vC00 = simd.F64x2.Splat(GRAD2_Y[i00] * fy)
-					vGx10 = simd.F64x2.Splat(GRAD2_X[i10])
-					vC10 = simd.F64x2.Splat(GRAD2_Y[i10] * fy)
-					vGx01 = simd.F64x2.Splat(GRAD2_X[i01])
-					vC01 = simd.F64x2.Splat(GRAD2_Y[i01] * fy1)
-					vGx11 = simd.F64x2.Splat(GRAD2_X[i11])
-					vC11 = simd.F64x2.Splat(GRAD2_Y[i11] * fy1)
-					lastIx = ix0
-					hasCell = true
-				}
-				let baseX = ix0 as F64
-				let vFx = simd.F64x2.New(px0 - baseX, px1 - baseX)
-				let vFx1 = vFx.Sub(vOne)
-				let vFx2 = vFx.Mul(vFx)
-				let vU = vFx2.Mul(vFx).Mul(vFx.Fma(c6, cm15).Fma(vFx, c10))
-				let n00 = vFx.Fma(vGx00, vC00)
-				let n10 = vFx1.Fma(vGx10, vC10)
-				let n01 = vFx.Fma(vGx01, vC01)
-				let n11 = vFx1.Fma(vGx11, vC11)
-				let nx0 = n10.Sub(n00).Fma(vU, n00)
-				let nx1 = n11.Sub(n01).Fma(vU, n01)
-				let out = nx1.Sub(nx0).Fma(vV, nx0).Mul(vScale).Max(vNegOne).Min(vOne)
-				dst.Set(rowOff + col, out.x0)
-				dst.Set(rowOff + col + 1, out.x1)
-			} else {
-				dst.Set(rowOff + col, Perlin2DRowSample(px0, fy, v, hy0, hy1, seed))
-				dst.Set(rowOff + col + 1, Perlin2DRowSample(px1, fy, v, hy0, hy1, seed))
+		for col < w {
+			let pxStart = (x0 + col as F64) * freq
+			let ix = FastFloor(pxStart)
+			let runEnd = CellRunEnd(x0, col, w, freq, invAbsFreq, ix)
+			let runLen = runEnd - col
+			if runLen < 2 {
+				dst.Set(rowOff + col, Perlin2DRowSample(pxStart, fy, v, hy0, hy1, seed))
+				col += 1
+				continue
 			}
-			col += 2
-		}
-		if col < w {
-			let px = (x0 + col as F64) * freq
-			dst.Set(rowOff + col, Perlin2DRowSample(px, fy, v, hy0, hy1, seed))
+
+			// Collapse y-interpolation `v` and `PERLIN2_SCALE` into two linear x-functions:
+			//   lerp(n00, n01, v) * SCALE = g0 * fx + b0
+			//   lerp(n10, n11, v) * SCALE = g1 * fx + b1
+			let hx0 = seed ^ ix as U64 * GOLDEN_64
+			let hx1 = seed ^ (ix + 1) as U64 * GOLDEN_64
+			let i00 = (Mix64(hx0 ^ hy0) & 7u64) as I64
+			let i10 = (Mix64(hx1 ^ hy0) & 7u64) as I64
+			let i01 = (Mix64(hx0 ^ hy1) & 7u64) as I64
+			let i11 = (Mix64(hx1 ^ hy1) & 7u64) as I64
+			let g0 = LerpF64(GRAD2_X[i00], GRAD2_X[i01], v) * PERLIN2_SCALE
+			let b0 = LerpF64(GRAD2_Y[i00] * fy, GRAD2_Y[i01] * fy1, v) * PERLIN2_SCALE
+			let g1 = LerpF64(GRAD2_X[i10], GRAD2_X[i11], v) * PERLIN2_SCALE
+			let b1 = LerpF64(GRAD2_Y[i10] * fy, GRAD2_Y[i11] * fy1, v) * PERLIN2_SCALE - g1
+			let vG0 = simd.F64x2.Splat(g0)
+			let vB0 = simd.F64x2.Splat(b0)
+			let vG1 = simd.F64x2.Splat(g1)
+			let vB1 = simd.F64x2.Splat(b1)
+
+			let baseX = ix as F64
+			var vFx0 = simd.F64x2.New(pxStart - baseX, (x0 + (col + 1) as F64) * freq - baseX)
+			var vFx1 = vFx0.Add(vStep2)
+			for col + 3 < runEnd {
+				let u0 = vFx0.Mul(vFx0).Mul(vFx0).Mul(vFx0.Fma(c6, cm15).Fma(vFx0, c10))
+				let u1 = vFx1.Mul(vFx1).Mul(vFx1).Mul(vFx1.Fma(c6, cm15).Fma(vFx1, c10))
+				let a0 = vFx0.Fma(vG0, vB0)
+				let d0 = vFx0.Fma(vG1, vB1)
+				let a1 = vFx1.Fma(vG0, vB0)
+				let d1 = vFx1.Fma(vG1, vB1)
+				let out0 = vNegOne.Max(vOne.Min(d0.Sub(a0).Fma(u0, a0)))
+				let out1 = vNegOne.Max(vOne.Min(d1.Sub(a1).Fma(u1, a1)))
+				dst.Set(rowOff + col, out0.x0)
+				dst.Set(rowOff + col + 1, out0.x1)
+				dst.Set(rowOff + col + 2, out1.x0)
+				dst.Set(rowOff + col + 3, out1.x1)
+				vFx0 = vFx0.Add(vStep4)
+				vFx1 = vFx1.Add(vStep4)
+				col += 4
+			}
+			for col + 1 < runEnd {
+				let u0 = vFx0.Mul(vFx0).Mul(vFx0).Mul(vFx0.Fma(c6, cm15).Fma(vFx0, c10))
+				let a0 = vFx0.Fma(vG0, vB0)
+				let d0 = vFx0.Fma(vG1, vB1)
+				let out0 = vNegOne.Max(vOne.Min(d0.Sub(a0).Fma(u0, a0)))
+				dst.Set(rowOff + col, out0.x0)
+				dst.Set(rowOff + col + 1, out0.x1)
+				vFx0 = vFx0.Add(vStep2)
+				col += 2
+			}
+			if col < runEnd {
+				let fx = (x0 + col as F64) * freq - baseX
+				let u = Fade(fx)
+				let a = fx * g0 + b0
+				let d = fx * g1 + b1
+				dst.Set(rowOff + col, ClampSym(a + (d - a) * u))
+				col += 1
+			}
 		}
 		row += 1
 	}
@@ -126,10 +177,17 @@ fun FillPerlin2DSimd128[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F
 fun FillPerlin2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64, seed: U64) where S: MutSeq[F64] {
 	let vOne = simd.F64x4.Splat(1.0)
 	let vNegOne = simd.F64x4.Splat(-1.0)
-	let vScale = simd.F64x4.Splat(PERLIN2_SCALE)
 	let c6 = simd.F64x4.Splat(6.0)
 	let cm15 = simd.F64x4.Splat(-15.0)
 	let c10 = simd.F64x4.Splat(10.0)
+	let vStep4 = simd.F64x4.Splat(freq * 4.0)
+	let invAbsFreq = if freq > 0.0 {
+		1.0 / freq
+	} else if freq < 0.0 {
+		1.0 / -freq
+	} else {
+		0.0
+	}
 
 	var row: I64 = 0
 	for row < h {
@@ -138,82 +196,65 @@ fun FillPerlin2DAvx2[S](var dst: S, w: I64, h: I64, x0: F64, y0: F64, freq: F64,
 		let fy = py - iy as F64
 		let fy1 = fy - 1.0
 		let v = Fade(fy)
-		let vV = simd.F64x4.Splat(v)
 		let hy0 = iy as U64 * PRIME_Y
 		let hy1 = (iy + 1) as U64 * PRIME_Y
 		let rowOff = row * w
 
-		var hasCell = false
-		var lastIx: I64 = 0
-		var vGx00 = simd.F64x4.Zero()
-		var vC00 = simd.F64x4.Zero()
-		var vGx10 = simd.F64x4.Zero()
-		var vC10 = simd.F64x4.Zero()
-		var vGx01 = simd.F64x4.Zero()
-		var vC01 = simd.F64x4.Zero()
-		var vGx11 = simd.F64x4.Zero()
-		var vC11 = simd.F64x4.Zero()
-
 		var col: I64 = 0
-		for col + 3 < w {
-			let px0 = (x0 + col as F64) * freq
-			let px3 = (x0 + (col + 3) as F64) * freq
-			let ix0 = FastFloor(px0)
-			let ix3 = FastFloor(px3)
-			if ix0 == ix3 {
-				let px1 = (x0 + (col + 1) as F64) * freq
-				let px2 = (x0 + (col + 2) as F64) * freq
-				if !hasCell || ix0 != lastIx {
-					let hx0 = seed ^ ix0 as U64 * GOLDEN_64
-					let hx1 = seed ^ (ix0 + 1) as U64 * GOLDEN_64
-					let i00 = (Mix64(hx0 ^ hy0) & 7u64) as I64
-					let i10 = (Mix64(hx1 ^ hy0) & 7u64) as I64
-					let i01 = (Mix64(hx0 ^ hy1) & 7u64) as I64
-					let i11 = (Mix64(hx1 ^ hy1) & 7u64) as I64
-					vGx00 = simd.F64x4.Splat(GRAD2_X[i00])
-					vC00 = simd.F64x4.Splat(GRAD2_Y[i00] * fy)
-					vGx10 = simd.F64x4.Splat(GRAD2_X[i10])
-					vC10 = simd.F64x4.Splat(GRAD2_Y[i10] * fy)
-					vGx01 = simd.F64x4.Splat(GRAD2_X[i01])
-					vC01 = simd.F64x4.Splat(GRAD2_Y[i01] * fy1)
-					vGx11 = simd.F64x4.Splat(GRAD2_X[i11])
-					vC11 = simd.F64x4.Splat(GRAD2_Y[i11] * fy1)
-					lastIx = ix0
-					hasCell = true
+		for col < w {
+			let pxStart = (x0 + col as F64) * freq
+			let ix = FastFloor(pxStart)
+			let runEnd = CellRunEnd(x0, col, w, freq, invAbsFreq, ix)
+			let runLen = runEnd - col
+			if runLen < 4 {
+				for col < runEnd {
+					let px = (x0 + col as F64) * freq
+					dst.Set(rowOff + col, Perlin2DRowSample(px, fy, v, hy0, hy1, seed))
+					col += 1
 				}
-				let baseX = ix0 as F64
-				let vFx = simd.F64x4.FromHalves(
-					simd.F64x2.New(px0 - baseX, px1 - baseX),
-					simd.F64x2.New(px2 - baseX, px3 - baseX),
-				)
-				let vFx1 = vFx.Sub(vOne)
-				let vFx2 = vFx.Mul(vFx)
-				let vU = vFx2.Mul(vFx).Mul(vFx.Fma(c6, cm15).Fma(vFx, c10))
-				let n00 = vFx.Fma(vGx00, vC00)
-				let n10 = vFx1.Fma(vGx10, vC10)
-				let n01 = vFx.Fma(vGx01, vC01)
-				let n11 = vFx1.Fma(vGx11, vC11)
-				let nx0 = n10.Sub(n00).Fma(vU, n00)
-				let nx1 = n11.Sub(n01).Fma(vU, n01)
-				let out = nx1.Sub(nx0).Fma(vV, nx0).Mul(vScale).Max(vNegOne).Min(vOne)
+				continue
+			}
+
+			let hx0 = seed ^ ix as U64 * GOLDEN_64
+			let hx1 = seed ^ (ix + 1) as U64 * GOLDEN_64
+			let i00 = (Mix64(hx0 ^ hy0) & 7u64) as I64
+			let i10 = (Mix64(hx1 ^ hy0) & 7u64) as I64
+			let i01 = (Mix64(hx0 ^ hy1) & 7u64) as I64
+			let i11 = (Mix64(hx1 ^ hy1) & 7u64) as I64
+			let g0 = LerpF64(GRAD2_X[i00], GRAD2_X[i01], v) * PERLIN2_SCALE
+			let b0 = LerpF64(GRAD2_Y[i00] * fy, GRAD2_Y[i01] * fy1, v) * PERLIN2_SCALE
+			let g1 = LerpF64(GRAD2_X[i10], GRAD2_X[i11], v) * PERLIN2_SCALE
+			let b1 = LerpF64(GRAD2_Y[i10] * fy, GRAD2_Y[i11] * fy1, v) * PERLIN2_SCALE - g1
+			let vG0 = simd.F64x4.Splat(g0)
+			let vB0 = simd.F64x4.Splat(b0)
+			let vG1 = simd.F64x4.Splat(g1)
+			let vB1 = simd.F64x4.Splat(b1)
+
+			let baseX = ix as F64
+			var vFx = simd.F64x4.FromHalves(
+				simd.F64x2.New(pxStart - baseX, (x0 + (col + 1) as F64) * freq - baseX),
+				simd.F64x2.New((x0 + (col + 2) as F64) * freq - baseX, (x0 + (col + 3) as F64) * freq - baseX),
+			)
+			for col + 3 < runEnd {
+				let u = vFx.Mul(vFx).Mul(vFx).Mul(vFx.Fma(c6, cm15).Fma(vFx, c10))
+				let a = vFx.Fma(vG0, vB0)
+				let d = vFx.Fma(vG1, vB1)
+				let out = vNegOne.Max(vOne.Min(d.Sub(a).Fma(u, a)))
 				dst.Set(rowOff + col, out.lo.x0)
 				dst.Set(rowOff + col + 1, out.lo.x1)
 				dst.Set(rowOff + col + 2, out.hi.x0)
 				dst.Set(rowOff + col + 3, out.hi.x1)
-			} else {
-				var k: I64 = 0
-				for k < 4 {
-					let px = (x0 + (col + k) as F64) * freq
-					dst.Set(rowOff + col + k, Perlin2DRowSample(px, fy, v, hy0, hy1, seed))
-					k += 1
-				}
+				vFx = vFx.Add(vStep4)
+				col += 4
 			}
-			col += 4
-		}
-		for col < w {
-			let px = (x0 + col as F64) * freq
-			dst.Set(rowOff + col, Perlin2DRowSample(px, fy, v, hy0, hy1, seed))
-			col += 1
+			for col < runEnd {
+				let fx = (x0 + col as F64) * freq - baseX
+				let u = Fade(fx)
+				let a = fx * g0 + b0
+				let d = fx * g1 + b1
+				dst.Set(rowOff + col, ClampSym(a + (d - a) * u))
+				col += 1
+			}
 		}
 		row += 1
 	}

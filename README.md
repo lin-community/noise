@@ -8,15 +8,15 @@ Pure-Lin, zero-dependency, deterministic procedural noise library for games, ter
 - **Full 64-bit seed determinism**: Every scalar and batch function takes `seed: U64` and uses a SplitMix64-based lattice hash (non-periodic, zero heap allocation).
 - **`@NoGC` hot kernels + `.rodata` tables**: All scalar noise functions are annotated `@NoGC`, and gradient tables use `.rodata` `const Slice` (`C3`).
 - **2D & 3D noise suite**: Perlin 2D/3D, patent-free OpenSimplex2-style 2D/3D (triangular simplex + BCC dual simple-cubic lattice), Value 2D, Worley cellular noise (`F1`, `F2`, `F2MinusF1`), plus FBM, Ridged, Billow, and Domain Warp.
-- **Zero-alloc batch fills + SIMD kernels**: `FillPerlin2D`, `FillSimplex2D`, `FillWorley2D`, and `FillFbm2D` write row-major fields directly into any `MutSeq[F64]` (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.) with overflow-checked bounds guards. Modular SIMD kernels live in `src/simd_dispatch.lin`, `src/simd_perlin.lin`, `src/simd_simplex.lin`, `src/simd_worley.lin`, and `src/simd_fbm.lin` (`0.1.4` replaces SIMD FBM normalize division with a precomputed reciprocal multiply).
+- **Zero-alloc batch fills + SIMD kernels**: `FillPerlin2D`, `FillSimplex2D`, `FillWorley2D`, and `FillFbm2D` write row-major fields directly into any `MutSeq[F64]` (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.) with overflow-checked bounds guards and zero `unsafe`. Modular `core.simd` (`F64x2` / `F64x4`) kernels live in `src/simd_*.lin` (`0.1.6` adds division-free cell-run and convex triangle-run hoisting, algebraically collapsed 2D Perlin x-slopes, unrolled Worley `F1` fast path, and fused last-octave FBM normalization).
 
-Requires [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`.
+Requires [Lin](https://github.com/linlang-dev/lin) `>=0.22.0-rc.1`.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/noise" = "0.1.4"
+"lin-community/noise" = "0.1.6"
 ```
 
 ## Quick Start
@@ -99,18 +99,17 @@ Because Lin uses `trait MutSeq[T]` rather than `MutSlice[T]`, batch fills accept
 
 ## Performance Baselines
 
-Historical scalar baseline measured with `lin bench . --samples 5 --time 200ms` on `lin 0.20.2` (`aarch64-macos`, `samples=5`, `warmup=50ms`, `time=200ms`), prior to the modular `core.simd` kernels (`0.1.3`) and FBM reciprocal-multiply optimization (`0.1.4`):
+Apple M6 (`arm64`, `Lin 0.22.0-rc.1 --opt speed`, 100% pure Lin, zero `unsafe`, zero heap allocations):
 
-| Benchmark | Median | +/- | Mean | Throughput | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchPerlin2dFill512` | 70.6 ms | 15.8% | 70.1 ms | 28.3 MB/s | 0 B | 0 |
-| `BenchSimplex2dFill512` | 75.5 ms | 18.5% | 80.2 ms | 26.5 MB/s | 0 B | 0 |
-| `BenchWorley2dFill256` | 20.0 ms | 40.0% | 24.4 ms | 25.1 MB/s | 0 B | 0 |
-| `BenchFbm4Octaves512` | 373.5 ms | 15.1% | 355.2 ms | 5.4 MB/s | 0 B | 0 |
+| Workload (`freq = 0.02`) | v0.1.5 | v0.1.6 | Speedup | Throughput | Reference (`clang -O3` C) |
+| :--- | ---: | ---: | :---: | :---: | ---: |
+| `FillWorley2D` (`F1`, 256×256) | `1539.1 us` | **`261.0 us`** | **5.90×** | `2.01 GB/s` | — |
+| `FillPerlin2D` (512×512) | `3269.4 us` | **`980.6 us`** | **3.33×** | `2.14 GB/s` | `700.4 us` |
+| `FillSimplex2D` (512×512) | `9672.6 us` | **`3140.8 us`** | **3.08×** | `668 MB/s` | — |
+| `FillWorley2D` (`F2MinusF1`, 256×256) | `1414.9 us` | **`551.2 us`** | **2.57×** | `951 MB/s` | — |
+| `FillFbm2D` (4 octaves, 512×512) | `23828.8 us` | **`10182.5 us`** | **2.34×** | `206 MB/s` | — |
 
-Notes:
-- After initial profiling, `Perlin2D` / `Perlin3D` / `Value2D` / `Worley2D` were updated to hoist per-row/per-corner lattice hash multiplications and replace `math.Clamp`/`math.IsFinite` in hot loops with inline IEEE-754 checks (`BenchPerlin2dFill512`: `122.4 ms → 70.6 ms`, `BenchWorley2dFill256`: `25.3 ms → 20.0 ms`, `BenchFbm4Octaves512`: `463.5 ms → 373.5 ms`).
-- That historical `lin 0.20.2` baseline predated the `core.simd` batch kernels (`src/simd_*.lin`) and `0.1.4` reciprocal-multiply FBM normalization.
+All batch fills write `0 B / 0 allocs/op` directly into caller-owned `MutSeq[F64]` buffers and match scalar references within `1e-12` across positive, zero, and negative frequencies.
 
 ## Known Limitations
 

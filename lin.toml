@@ -1,6 +1,6 @@
 [package]
 name = "noise"
-version = "0.1.5"
+version = "0.1.6"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Pure-Lin deterministic procedural noise: @NoGC 2D/3D Perlin, OpenSimplex2, Value, Worley cellular noise, FBM/Ridged/Billow/Domain Warp, and batch field fills."
