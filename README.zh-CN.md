@@ -10,13 +10,13 @@
 - **完整 2D / 3D 噪声族**：Perlin 2D/3D、无专利风险的 OpenSimplex2 风格 2D/3D（等边三角单形晶格 + BCC 双简单立方晶格）、Value 2D、Worley 细胞噪声（`F1`、`F2`、`F2MinusF1`），以及 FBM、Ridged、Billow 与 Domain Warp。
 - **零分配批量填充与 SIMD 核**：`FillPerlin2D`、`FillSimplex2D`、`FillWorley2D`、`FillFbm2D` 直接向任意 `MutSeq[F64]`（`List[F64]`、`MutListView[F64]`、`Array[F64, N]` 等）写入行主序场数据，并带防溢出边界检查且全程零 `unsafe`。模块化 `core.simd`（`F64x2` / `F64x4`）内核位于 `src/simd_*.lin`（`0.1.6` 新增无除法单元游程与凸三角游程外提、代数折叠 2D Perlin 水平斜率、展开的 Worley `F1` 快速路径以及末倍频融合归一化）。
 
-要求 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0-rc.1`。
+要求 [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`。
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/noise" = "0.1.6"
+"lin-community/noise" = "0.1.8"
 ```
 
 ## 快速上手

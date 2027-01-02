@@ -10,13 +10,13 @@ Pure-Lin, zero-dependency, deterministic procedural noise library for games, ter
 - **2D & 3D noise suite**: Perlin 2D/3D, patent-free OpenSimplex2-style 2D/3D (triangular simplex + BCC dual simple-cubic lattice), Value 2D, Worley cellular noise (`F1`, `F2`, `F2MinusF1`), plus FBM, Ridged, Billow, and Domain Warp.
 - **Zero-alloc batch fills + SIMD kernels**: `FillPerlin2D`, `FillSimplex2D`, `FillWorley2D`, and `FillFbm2D` write row-major fields directly into any `MutSeq[F64]` (`List[F64]`, `MutListView[F64]`, `Array[F64, N]`, etc.) with overflow-checked bounds guards and zero `unsafe`. Modular `core.simd` (`F64x2` / `F64x4`) kernels live in `src/simd_*.lin` (`0.1.6` adds division-free cell-run and convex triangle-run hoisting, algebraically collapsed 2D Perlin x-slopes, unrolled Worley `F1` fast path, and fused last-octave FBM normalization).
 
-Requires [Lin](https://github.com/linlang-dev/lin) `>=0.22.0-rc.1`.
+Requires [Lin](https://github.com/linlang-dev/lin) `>=0.22.0`.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/noise" = "0.1.6"
+"lin-community/noise" = "0.1.8"
 ```
 
 ## Quick Start
